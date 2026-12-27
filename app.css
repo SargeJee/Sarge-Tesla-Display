@@ -167,6 +167,42 @@ textarea.input { min-height: 120px; resize: vertical; line-height: 1.45; }
 .live-strip.bad .dot { background: #f87171; }
 .live-strip .age { margin-left: auto; color: #8b98a9; font-weight: 500; font-size: 0.85rem; }
 
+/* DATA tab — full parameter mirror */
+.data-search { max-width: 420px; min-width: 220px; margin-top: 8px; }
+.cat-row { display: flex; flex-wrap: wrap; margin: 4px -4px 10px; }
+.cat-pill {
+  appearance: none; border: 1px solid #26364d; background: #0d1420; color: #93a4b8;
+  font-family: inherit; font-weight: 800; font-size: 0.78rem; letter-spacing: 1.2px;
+  padding: 10px 14px; border-radius: 999px; margin: 4px; min-height: 44px; cursor: pointer;
+}
+.cat-pill:hover { border-color: #38bdf8; color: #e5edf5; }
+.cat-pill.active { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; }
+.m-tiles { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 1100px) { .m-tiles { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 700px) { .m-tiles { grid-template-columns: repeat(2, 1fr); } }
+.m-tile { min-height: 92px; padding: 12px 14px; }
+.m-value { font-size: 1.55rem; font-weight: 800; margin-top: 4px; line-height: 1.15; white-space: nowrap; }
+.m-value .unit { font-size: 0.82rem; font-weight: 600; color: #94a3b8; margin-left: 3px; }
+.m-name { font-size: 0.72rem; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Cell-group (brick) bars */
+.bricks { display: flex; align-items: flex-end; margin: 6px 0 12px; }
+.brick { flex: 1 1 0; margin-right: 2px; text-align: center; min-width: 0; }
+.brick:last-child { margin-right: 0; }
+.brick-track {
+  height: 130px; background: #0d1420; border-radius: 6px 6px 2px 2px;
+  display: flex; align-items: flex-end; overflow: hidden;
+}
+.brick-bar { width: 100%; border-radius: 4px 4px 0 0; }
+.b-ok { background: #0ea5e9; }
+.b-min { background: #fbbf24; }
+.b-max { background: #34d399; }
+.b-none { background: transparent; }
+.brick-idx { color: #64748b; font-size: 0.62rem; margin-top: 3px; }
+.brick-legend { display: flex; flex-wrap: wrap; color: #8b98a9; font-size: 0.9rem; }
+.brick-legend span { margin-right: 22px; }
+.brick-legend b { color: #e5edf5; }
+
 /* Command grid */
 .cmd-group { margin-bottom: 12px; }
 .cmd-group-title { color: #8b98a9; font-size: 0.72rem; letter-spacing: 1.6px; font-weight: 700; margin: 4px 0 8px; }

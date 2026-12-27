@@ -5,7 +5,7 @@ The Tesla MCU2 (2017 Model X/S) cannot install Android APKs. This folder is the
 a **two-way relay** through your own Supabase project:
 
 ```
-   phone (Sarge Tesla Pro 2.88.0+, Bluetooth CAN adapter)
+   phone (Sarge Tesla Pro 2.89.0+, Bluetooth CAN adapter)
         │  pushes telemetry every 2.5 s   (telemetry_live)
         │  polls + runs safe app commands (app_commands)
         ▼
@@ -18,14 +18,18 @@ a **two-way relay** through your own Supabase project:
 | Feature | Web edition | Notes |
 |---|---|---|
 | Live battery dashboard (SOC, range, voltage, current, power, temps, 12 V, SOH, bricks, odometer, charge) | ✔ | Needs phone app **2.88.0+** with *Share live to web* ON, phone in the car, app open |
+| **DATA tab** — every parameter the phone app has decoded, grouped like the phone's tabs (All / Eff / Temps / BMS / Diag / Perf / HVAC / Battery / Charging / Trip), with search and per-cell-group voltage bars | ✔ | Needs phone app **2.89.0+** and the `extra jsonb` column (re-run `sql/telemetry_relay.sql`, it only adds the column if missing) |
 | Phone controls: CSV / raw log / CAN dump start-stop, new/reset trip, OBD link start-stop, app status, ping | ✔ | Safe in-app actions only; nothing is ever written to the car |
 | DTC lookup | ✔ | Offline search of the bundled 8,265-alert Tesla dataset (`data/tesla_dtc_alerts.json`) |
 | Forum (same database as the phone app) | ✔ | Read categories/threads/replies, post threads/replies, like; sign-in required |
 | News | ✔ | Snapshot in `data/news.json` (refresh with `tools/refresh_news.py`) |
 | Service manual links | ✔ | Opens in the Tesla browser |
 
-It **cannot** mirror the phone screen, run the Android UI, read the Bluetooth
-adapter directly, or work while driving. The Tesla browser is for parked use.
+It mirrors the phone's **data** (every decoded parameter and cell-group voltage)
+and its safe in-app controls, but it **cannot** mirror the Android UI itself,
+read the Bluetooth adapter directly, or work while driving. Phone-only settings
+(adapter pairing, recording folders, app updates) stay on the phone. The Tesla
+browser is for parked use.
 
 ## Files
 
@@ -39,8 +43,10 @@ web/
   .nojekyll                      tells GitHub Pages to serve files as-is
 ```
 
-The phone app is **2.88.0-PRO (versionCode 112)** as of this release; its new
-options group is **CAR SCREEN (WEB) → Share live to web** (off by default).
+The phone app is **2.89.0-PRO (versionCode 113)** as of this release; its
+**CAR SCREEN (WEB) → Share live to web** option (off by default) drives the
+relay, and the snapshot now carries an `extra` JSON object with every decoded
+metric (`metrics`) plus the cell-group voltages (`bricks`).
 
 ## 1. Publish on GitHub Pages
 
@@ -60,7 +66,9 @@ Only needed for LIVE, phone controls and FORUM (DTC lookup / MORE work without i
 2. **SQL Editor** → run `forum_schema.sql` (from the app source folder) once —
    this creates accounts/profiles/categories/threads/posts/likes and their RLS.
 3. **SQL Editor** → run `sql/telemetry_relay.sql` (from this folder) once — this
-   creates `telemetry_live` and `app_commands` with owner-only RLS.
+   creates `telemetry_live` and `app_commands` with owner-only RLS. If you ran
+   an older copy before app 2.89.0, run it again: it safely adds the `extra
+   jsonb` column used by the DATA tab.
 4. **Settings → API Keys** → copy the **Project URL** (`https://….supabase.co`)
    and the **publishable key** (`sb_publishable_…`). Never put the `secret` /
    `service_role` key in the app or the web page.
@@ -69,9 +77,9 @@ The publishable key is safe to keep in the page / app (it is designed to be
 public); Row Level Security keeps every telemetry row and command private to
 the signed-in account.
 
-## 3. Set up the phone app (2.88.0+)
+## 3. Set up the phone app (2.89.0+)
 
-1. Install `SargeTeslaPro-2.88.0-PRO-Release.apk` (over the old version).
+1. Install `SargeTeslaPro-2.89.0-PRO-Release.apk` (over the old version).
 2. **F** (Forum) → **SERVER** → paste the Supabase URL + publishable key → SAVE.
 3. Create an account or sign in on the forum. (The relay reuses this sign-in.)
 4. **Options → CAR SCREEN (WEB) → Share live to web**. The detail line shows the

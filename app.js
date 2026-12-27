@@ -5,6 +5,9 @@
  * - LIVE  : polls the owner's telemetry_live row (pushed by the Sarge Tesla Pro
  *           Android app while "Share live to web" is ON) and sends safe app
  *           commands through app_commands.
+ * - DATA  : mirrors every parameter the phone app has decoded (the relay's
+ *           "extra" blob: metrics + cell-group voltages), grouped like the
+ *           phone's dashboard tabs.
  * - DTC   : offline search of the bundled Tesla alert dataset.
  * - FORUM : the same Supabase forum the phone app uses (sign-in required).
  * - MORE  : news, service-manual links, about.
@@ -53,12 +56,28 @@
     ] }
   ];
 
+  // Mirrors the dashboard tab templates in the phone app (DashboardTabs.kt).
+  // Short labels are matched case-insensitively against the relayed metrics.
+  var DATA_CATS = [
+    { name: 'ALL', keys: null },
+    { name: 'EFF', keys: ['FR EFF', 'RR EFF', 'DCDC EFF', 'AVG CONS', 'CONSUMPTION', 'BATT KW', 'MECH TOT', 'F PWR', 'R PWR', 'HVAC DEM'] },
+    { name: 'TEMPS', keys: ['TEMP MIN', 'TEMP MAX', 'TEMP AVG', 'TEMP MID', 'TEMP DIFF', 'BATT HEATER', 'HEATER T', 'BATT INLET', 'PT INLET', 'OUTSIDE T', 'INSIDE T', 'F INV T', 'R INV T', 'F STATOR', 'R STATOR', 'F PCB T', 'R PCB T', 'F SINK T', 'R SINK T', 'FR DC CAP', 'RR DC CAP', 'REFRIG T', 'A/C AIR', 'EVAP T', 'HEATER L', 'HEATER R', 'THERM CTRL', 'THERM 400V', '12V T'] },
+    { name: 'BMS', keys: ['SOC', 'SOC MIN', 'SOC MAX', 'SOC AVG', 'VOLT MIN', 'VOLT MAX', 'CELL MIN', 'CELL MAX', 'CELL AVG', 'CELL MID', 'CELL DIFF', 'IMBAL', 'BRICK V MIN', 'BRICK V MAX', 'BRICK DELTA', 'BMS CHG', 'BMS DIS', 'MAX DISCH', 'MAX REGEN', 'BMS STATE', 'HV STATE', 'ISOLATION', 'CHG TOTAL', 'AC TOTAL', 'DC TOTAL', 'REGEN TOTAL', 'DIS TOTAL', 'CHG CYC', 'DIS CYC', 'NOM PACK', 'BOL CAPACITY', 'SOH', 'CAP LOSS', 'NOM REM', 'USABLE REM', 'EXPECTED', 'IDEAL REM', 'BUFFER'] },
+    { name: 'DIAG', keys: ['AWD V', 'AWD A', 'AWD RAW A', 'AWD NEG T', 'RWD V', 'RWD A', 'RWD RAW A', 'DI RPM', 'DI PEDAL', 'DI TQ EST', 'DI GEAR', 'DI MPH', 'DI GEAR REQ', 'DI PED A', 'DI PED B', 'DI RR TQ', 'DI FR TQ', 'DI RR INV V', 'DI RR DISS', 'DI RR MECH', 'DI RR STA A', 'DI RR MAX', 'DI RR REGEN', 'DI FR INV V', 'DI FR DISS', 'DI FR MECH', 'DI FR STA A', 'DI FR MAX', 'DCDC IN T', 'DCDC IN W', 'DCDC OUT A', 'DCDC OUT V', 'BMS REGEN KW', 'BMS DISCH KW', 'DBG SOC MIN', 'DBG SOC UI', 'DRV INV ST', 'VEH HOLD', 'INV RDY', 'DBG REGEN', 'CRUISE ST', 'ANALOG MPH', 'SPD UNIT', 'CRUISE MPH', 'DIG SPD', 'DBG PACK KWH', 'DBG REM KWH', 'DBG EXP KWH', 'DBG IDEAL KWH', 'DBG TO FULL', 'DBG BUFFER', 'DBG DIS WH', 'DBG CHG WH', 'BATT ODO MI', 'BMS CHG RETRY', 'BMS LIMP', 'SHIP AIR', 'SHIP LAND', 'SM STATE', 'CHG CUR LIM', 'CHG L1 V', 'CHG L2 V', 'CHG L3 V', 'CHG PHASES', 'PILOT ST', 'CP AC PIN T', 'CP DC PIN T', 'CP DC MODEL T', 'CP DTD ACT', 'CP DTD EXP', 'PACK MASS', 'MAX BUS V', 'MODULE TYPE', 'RR HV ST V', 'FR HV ST V', 'RR DC CBL A', 'FR DC CBL A', 'RR SW KHZ', 'FR SW KHZ', 'CMPD HV A', 'CMPD HV W', 'CMPD HV V', 'CMPD RPM', 'CMPD STATE', 'BRK TMAX NUM', 'BRK TMIN NUM', 'BRK MODEL MAX', 'BRK MODEL MIN', 'BRK VMAX NUM', 'BRK VMIN NUM', 'BRK FRM FLG'] },
+    { name: 'PERF', keys: ['SPEED', 'FR RPM', 'RR RPM', 'F RPM', 'R RPM', 'F TQ', 'R TQ', 'FR STA A', 'RR STA A', 'FR MECH', 'RR MECH', 'FR INPUT', 'RR INPUT', 'FR MAX', 'RR MAX', 'RR REGEN', 'F RATIO', 'R RATIO', 'BRAKE', 'PEDAL', 'REGEN %', 'STEER ANG', 'WRPM'] },
+    { name: 'HVAC', keys: ['HVAC', 'HVAC ON', 'A/C', 'FAN SPD', 'FAN RPM', 'HVAC L', 'HVAC R', 'FLOOR', 'MID', 'WINDOW', 'INSIDE T', 'OUTSIDE T', 'REFRIG T', 'A/C AIR', 'EVAP T', 'HVAC DEM', 'HEATER L', 'HEATER R', 'PTC PWR', 'COOLANT HT'] },
+    { name: 'BATTERY', keys: ['BATT V', 'BATT A', 'BATT KW', 'SOC', 'BATT TEMP', 'RANGE', 'TYPICAL', 'FULL RATED', 'FULL TYP', 'TO FULL', 'USABLE PACK', 'PACK CAPACITY', 'BOL CAPACITY', 'SOH', 'CAP LOSS', 'AC CHG', 'DC CHG', 'DRIVE TOTAL', 'REGEN TOTAL', 'BATT FLOW', 'BATT INLET', 'BATT MIN', 'HEATER T'] },
+    { name: 'CHARGING', keys: ['AC CHARGED', 'DC CHARGED', 'AC CHG', 'DC CHG', 'AC TOTAL', 'DC TOTAL', 'CHG TOTAL', 'DIS TOTAL', 'REGEN', 'REGEN TOTAL', 'DRIVEN', 'DRIVE TOTAL', 'CHG CYC', 'DIS CYC', 'CHARGE TIME', 'TO FULL', 'CHG AVAIL', 'CHG LIMIT', 'BMS STATE', 'HV STATE'] },
+    { name: 'TRIP', keys: ['TRIP', 'DISTANCE', 'ODO', 'TRIP USE', 'AVG CONS', 'CONSUMPTION', 'SPEED', 'RANGE', 'SOC', 'BATT KW'] }
+  ];
+
   var state = {
     tab: 'live',
     cfg: loadJson(STORE_CFG) || { url: DEFAULT_SUPABASE_URL, key: DEFAULT_SUPABASE_KEY },
     session: loadJson(STORE_SESSION) || null,
     profile: loadJson(STORE_PROFILE) || null,
     live: { row: null, error: '', timer: null, polling: false, lastCmd: null, cmdBusy: false, authMsg: '' },
+    data: { cat: 'ALL', q: '', built: false },
     dtc: { loaded: false, loading: false, entries: [], systems: [], error: '' },
     forum: { view: 'home', cats: null, threads: null, activeCat: 'all', thread: null, posts: null,
              profiles: {}, liked: {}, error: '', busy: false },
@@ -244,6 +263,7 @@
     renderLiveAuth();
     if (state.tab === 'forum') renderForum();
     if (state.tab === 'live') renderLive();
+    if (state.tab === 'data') renderData();
   }
 
   // ---------- header + tabs ----------
@@ -278,6 +298,9 @@
     if (name === 'live') {
       renderAuthVisibility();
       if (signedIn()) { renderLive(); startLivePolling(); } else { stopLivePolling(); renderLiveAuth(); }
+    } else if (name === 'data') {
+      if (signedIn()) startLivePolling();
+      renderData();
     } else if (name === 'dtc') {
       ensureDtc();
     } else if (name === 'forum') {
@@ -336,7 +359,7 @@
   }
   async function liveLoop() {
     if (!state.live.polling) return;
-    if (state.tab !== 'live' || !signedIn()) {
+    if (!signedIn()) {
       state.live.polling = false;
       state.live.timer = null;
       return;
@@ -349,7 +372,9 @@
       state.live.error = e.message || String(e);
     }
     refreshHeaderPill();
-    renderLive();
+    // Keep polling on every tab so the DATA tab and the header pill stay live.
+    if (state.tab === 'live') renderLive();
+    else if (state.tab === 'data') renderData();
     if (state.live.polling) {
       state.live.timer = setTimeout(liveLoop, state.live.error ? 5000 : POLL_LIVE_MS);
     }
@@ -415,6 +440,7 @@
     html += '</div></div>';
 
     // tiles
+    var mCount = dataMetrics(row).length;
     html += '<div class="card"><h2>Live battery <span class="sub">' + (row ? 'pushed by the phone · every ' + (POLL_LIVE_MS / 1000) + ' s refresh' : 'no data yet') + '</span></h2><div class="tiles">';
     if (row) {
       var miTxt = isNum(row.rated_range_mi) ? fmt(row.rated_range_mi, 1) + ' <span class="unit">mi</span>' : '—';
@@ -434,7 +460,13 @@
       html += tile('12V BATTERY', val(row.v12_v, 1, 'V'), '', 'c-amber');
       html += tile('ODOMETER', isNum(row.odometer_km) ? fmt(row.odometer_km * 0.621371, 0) + ' <span class="unit">mi</span>' : '—', isNum(row.odometer_km) ? fmt(row.odometer_km, 0) + ' km' : '', 'c-white');
     }
-    html += '</div></div></div>';
+    html += '</div>';
+    if (row) {
+      html += '<div class="row wrap" style="margin-top:14px;"><button class="btn btn-cyan" data-act="gotab" data-tab="data">' +
+              (mCount ? 'ALL ' + mCount + ' PARAMS →' : 'OPEN DATA TAB →') + '</button>' +
+              '<span class="muted small" style="margin-left:12px;">full list, cell-group voltages and search</span></div>';
+    }
+    html += '</div></div>';
 
     // commands
     var cmdHtml = '';
@@ -493,6 +525,202 @@
     }
   }
   function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+
+  // ---------- DATA tab (full parameter mirror of the phone app) ----------
+  function dataExtras(row) {
+    if (!row) return null;
+    var ex = row.extra;
+    if (typeof ex === 'string') { try { ex = JSON.parse(ex); } catch (e) { ex = null; } }
+    if (!ex || typeof ex !== 'object') return null;
+    return ex;
+  }
+  function dataMetrics(row) {
+    var ex = dataExtras(row);
+    return ex && Array.isArray(ex.metrics) ? ex.metrics : [];
+  }
+  function metricValueText(m) {
+    if (m.t !== undefined && m.t !== null && String(m.t) !== '') return esc(String(m.t));
+    if (!isNum(m.v)) return '—';
+    var v = Number(m.v);
+    var s;
+    if (String(m.u || '').trim() === 'V' && Math.abs(v) < 10) {
+      // Cell / brick voltages need their millivolts: 3.921 V, not 3.9 V.
+      s = v.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+    } else {
+      s = (Math.abs(v % 1) < 1e-9) ? String(Math.round(v)) : v.toFixed(1);
+    }
+    return esc(s);
+  }
+  function metricTile(m) {
+    var kind = String(m.k || '').toUpperCase();
+    var cls = 'c-cyan';
+    if (kind === 'PERCENT') cls = 'c-amber';
+    else if (kind === 'TEMP') cls = (Number(m.v) > 40 ? 'c-red' : 'c-cyan');
+    var unit = (m.u !== undefined && m.u !== null && String(m.u).trim() !== '')
+      ? '<span class="unit">' + esc(m.u) + '</span>' : '';
+    return '<div class="tile m-tile"><div class="tile-label">' + esc(m.s || m.l || '') + '</div>' +
+           '<div class="m-value ' + cls + '">' + metricValueText(m) + unit + '</div>' +
+           '<div class="tile-sub m-name">' + esc(m.l || '') + '</div></div>';
+  }
+  function filteredMetrics(list) {
+    if (!list || !list.length) return [];
+    var cat = null;
+    for (var c = 0; c < DATA_CATS.length; c++) if (DATA_CATS[c].name === state.data.cat) cat = DATA_CATS[c];
+    var keySet = null;
+    if (cat && cat.keys) {
+      keySet = {};
+      for (var k = 0; k < cat.keys.length; k++) keySet[String(cat.keys[k]).toUpperCase()] = true;
+    }
+    var tokens = String(state.data.q || '').toLowerCase().split(/\s+/).filter(function (t) { return t.length > 0; });
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (keySet) {
+        var key = String(m.s || '').trim().toUpperCase();
+        if (!Object.prototype.hasOwnProperty.call(keySet, key)) continue;
+      }
+      if (tokens.length) {
+        var hay = (String(m.s || '') + ' ' + String(m.l || '') + ' ' + String(m.u || '') + ' ' + String(m.t || '')).toLowerCase();
+        var ok = true;
+        for (var t = 0; t < tokens.length; t++) { if (hay.indexOf(tokens[t]) < 0) { ok = false; break; } }
+        if (!ok) continue;
+      }
+      out.push(m);
+    }
+    return out;
+  }
+
+  function bricksHtml(row) {
+    var ex = dataExtras(row);
+    var arr = ex && Array.isArray(ex.bricks) ? ex.bricks : null;
+    var valid = [];
+    if (arr) {
+      for (var i = 0; i < arr.length; i++) {
+        if (isNum(arr[i]) && Number(arr[i]) >= 2.0 && Number(arr[i]) <= 4.6) valid.push({ i: i, v: Number(arr[i]) });
+      }
+    }
+    var topMin = (row && isNum(row.brick_min_v) && row.brick_min_v >= 2.0 && row.brick_min_v <= 4.6) ? Number(row.brick_min_v) : null;
+    var topMax = (row && isNum(row.brick_max_v) && row.brick_max_v >= 2.0 && row.brick_max_v <= 4.6) ? Number(row.brick_max_v) : null;
+    if (!valid.length && topMin === null && topMax === null) {
+      return '<div class="card"><h2>Cell groups <span class="sub">brick voltages</span></h2>' +
+             '<div class="muted">No usable cell-group voltages in the last snapshot yet.</div></div>';
+    }
+    var minV = topMin, maxV = topMax, minI = -1, maxI = -1;
+    if (valid.length) {
+      minV = valid[0].v; maxV = valid[0].v;
+      for (var j = 1; j < valid.length; j++) {
+        if (valid[j].v < minV) minV = valid[j].v;
+        if (valid[j].v > maxV) maxV = valid[j].v;
+      }
+      for (var q = 0; q < valid.length; q++) {
+        if (valid[q].v === minV && minI < 0) minI = valid[q].i;
+        if (valid[q].v === maxV) maxI = valid[q].i;
+      }
+    }
+    var sub = valid.length ? (valid.length + ' of ' + arr.length + ' groups reported') : 'min / max only';
+    var html = '<div class="card"><h2>Cell groups <span class="sub">' + esc(sub) + '</span></h2>';
+    if (valid.length) {
+      var lo = minV - 0.03, hi = maxV + 0.03;
+      if (hi - lo < 0.12) { var mid = (lo + hi) / 2; lo = mid - 0.06; hi = mid + 0.06; }
+      html += '<div class="bricks">';
+      for (var b = 0; b < arr.length; b++) {
+        var v = arr[b];
+        var ok = isNum(v) && Number(v) >= 2.0 && Number(v) <= 4.6;
+        var h = ok ? Math.max(6, Math.min(100, (Number(v) - lo) / (hi - lo) * 100)) : 0;
+        var col = !ok ? 'b-none' : (b === maxI ? 'b-max' : (b === minI ? 'b-min' : 'b-ok'));
+        html += '<div class="brick"><div class="brick-track"><div class="brick-bar ' + col + '" style="height:' + h.toFixed(1) + '%"></div></div>' +
+                '<div class="brick-idx">' + (b + 1) + '</div></div>';
+      }
+      html += '</div>';
+    }
+    if (minV !== null && maxV !== null) {
+      html += '<div class="brick-legend"><span>min <b>' + fmt(minV, 3) + ' V</b>' + (minI >= 0 ? ' · group ' + (minI + 1) : '') + '</span>' +
+              '<span>max <b>' + fmt(maxV, 3) + ' V</b>' + (maxI >= 0 ? ' · group ' + (maxI + 1) : '') + '</span>' +
+              '<span>spread <b>' + fmt((maxV - minV) * 1000, 0) + ' mV</b></span></div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function buildDataShell(root) {
+    var cats = '';
+    for (var i = 0; i < DATA_CATS.length; i++) {
+      cats += '<button class="cat-pill" data-act="dcat" data-cat="' + esc(DATA_CATS[i].name) + '">' + esc(DATA_CATS[i].name) + '</button>';
+    }
+    root.innerHTML =
+      '<div class="live-strip" id="data-strip"><span class="dot"></span><span id="data-status-text"></span><span class="age" id="data-status-age"></span></div>' +
+      '<div id="data-bricks"></div>' +
+      '<div class="card"><div class="row spread wrap"><h2 style="margin:0;">All parameters <span class="sub" id="data-count"></span></h2>' +
+      '<input id="data-q" class="input data-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search — e.g. temp, power, RPM"></div>' +
+      '<div class="cat-row" id="data-cats">' + cats + '</div>' +
+      '<div id="data-metrics" class="tiles m-tiles"></div></div>' +
+      '<div class="note">Mirrors the phone app\'s decoded parameter list. The phone sends a snapshot every 2.5 s; this page refreshes every 3 s while it is open and signed in. ' +
+      'Phone-only settings (Bluetooth adapter pairing, recording folders, app updates) stay on the phone. Nothing here writes to the car.</div>';
+    var q = $('data-q');
+    if (q) q.value = state.data.q || '';
+  }
+
+  function updateDataMetrics() {
+    var row = state.live.row;
+    var list = dataMetrics(row);
+    var shown = filteredMetrics(list);
+    var count = $('data-count');
+    if (count) {
+      count.textContent = list.length
+        ? list.length + ' decoded' + (shown.length !== list.length ? ' · showing ' + shown.length : '')
+        : '';
+    }
+    var grid = $('data-metrics');
+    if (!grid) return;
+    if (!row) {
+      grid.innerHTML = '<div class="muted" style="padding:10px 0;">No snapshot from the phone yet.</div>';
+      return;
+    }
+    if (!list.length) {
+      grid.innerHTML = '<div class="note warn" style="grid-column:1/-1;">The phone is sharing live values, but this app build does not send the full parameter list yet. ' +
+        'Install Sarge Tesla Pro 2.89.0-PRO (or newer) on the phone and run <b>supabase_update.sql</b> in Supabase once.</div>';
+      return;
+    }
+    if (!shown.length) {
+      grid.innerHTML = '<div class="muted" style="padding:10px 0;grid-column:1/-1;">No parameters in this tab match your search.</div>';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < shown.length; i++) html += metricTile(shown[i]);
+    grid.innerHTML = html;
+  }
+
+  function updateDataView(row) {
+    var strip = $('data-strip');
+    if (strip) {
+      var st = statusOf(row);
+      strip.className = 'live-strip ' + st.cls;
+      var txt = $('data-status-text');
+      if (txt) txt.textContent = st.text;
+      var age = $('data-status-age');
+      if (age) age.textContent = row ? ('updated ' + ago(row.updated_at)) : '';
+    }
+    var bricks = $('data-bricks');
+    if (bricks) bricks.innerHTML = bricksHtml(row);
+    var pills = document.querySelectorAll('#data-cats .cat-pill');
+    for (var i = 0; i < pills.length; i++) {
+      pills[i].className = 'cat-pill' + (pills[i].getAttribute('data-cat') === state.data.cat ? ' active' : '');
+    }
+    updateDataMetrics();
+  }
+
+  function renderData() {
+    var root = $('data-root');
+    if (!root) return;
+    if (!signedIn()) {
+      state.data.built = false;
+      root.innerHTML = '<div class="card"><h2>Data</h2><div class="note warn">Sign in on the <b>LIVE</b> tab first (same Sarge forum account as the phone app). ' +
+        'Every parameter the phone app has decoded is mirrored here.</div></div>';
+      return;
+    }
+    if (!state.data.built) { buildDataShell(root); state.data.built = true; }
+    updateDataView(state.live.row);
+  }
 
   // ---------- DTC tab ----------
   async function ensureDtc() {
@@ -909,6 +1137,11 @@
     if (act === 'signin') { doSignIn(); }
     else if (act === 'signout') { doSignOut(); }
     else if (act === 'cmd') { runCommand(el.getAttribute('data-cmd'), el.getAttribute('data-confirm') || ''); }
+    else if (act === 'gotab') { setTab(el.getAttribute('data-tab') || 'live'); }
+    else if (act === 'dcat') {
+      state.data.cat = el.getAttribute('data-cat') || 'ALL';
+      updateDataView(state.live.row);
+    }
     else if (act === 'fcat') {
       state.forum.activeCat = el.getAttribute('data-cat') || 'all';
       forumReloadThreads();
@@ -932,6 +1165,13 @@
         if (act) { handleAction(act, node); return; }
       }
       node = node.parentNode;
+    }
+  });
+
+  document.addEventListener('input', function (ev) {
+    if (ev.target && ev.target.id === 'data-q') {
+      state.data.q = ev.target.value || '';
+      updateDataMetrics();
     }
   });
 
