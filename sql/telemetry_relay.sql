@@ -41,8 +41,13 @@ create table if not exists public.telemetry_live (
     charge_status integer,
     charge_mins integer,
     front_power_kw double precision,
-    rear_power_kw double precision
+    rear_power_kw double precision,
+    -- everything the phone app currently has (metrics list + cell voltages):
+    extra jsonb
 );
+
+-- For projects that already ran the first version of this script:
+alter table public.telemetry_live add column if not exists extra jsonb;
 
 alter table public.telemetry_live enable row level security;
 
