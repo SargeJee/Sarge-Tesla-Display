@@ -18,6 +18,7 @@
   var STORE_CFG = 'sarge_web_cfg_v1';
   var STORE_SESSION = 'sarge_web_session_v1';
   var STORE_PROFILE = 'sarge_web_profile_v1';
+  var STORE_DASH = 'sarge_web_dash_v1';
   // Pre-filled with the Sarge Supabase project used by the phone app. If the
   // project ever changes, just type the new URL + publishable key on the LIVE tab.
   var DEFAULT_SUPABASE_URL = 'https://vtmgsorkgaxeucfzhcaz.supabase.co';
@@ -82,7 +83,9 @@
     forum: { view: 'home', cats: null, threads: null, activeCat: 'all', thread: null, posts: null,
              profiles: {}, liked: {}, error: '', busy: false },
     news: { loaded: false, items: null },
-    moreLoaded: false
+    moreLoaded: false,
+    hist: { stamp: '', lastAt: 0, buffers: {} },
+    dash: null
   };
 
   // ---------- tiny helpers ----------
@@ -256,6 +259,8 @@
     stopLivePolling();
     state.live.row = null;
     state.live.lastCmd = null;
+    state.dash = null;
+    resetHist();
     state.forum = { view: 'home', cats: null, threads: null, activeCat: 'all', thread: null, posts: null,
                     profiles: {}, liked: {}, error: '', busy: false };
     renderAuthVisibility();
@@ -264,6 +269,8 @@
     if (state.tab === 'forum') renderForum();
     if (state.tab === 'live') renderLive();
     if (state.tab === 'data') renderData();
+    if (state.tab === 'dash') renderDash();
+    renderChartOverlay();
   }
 
   // ---------- header + tabs ----------
@@ -301,6 +308,9 @@
     } else if (name === 'data') {
       if (signedIn()) startLivePolling();
       renderData();
+    } else if (name === 'dash') {
+      if (signedIn()) startLivePolling();
+      renderDash();
     } else if (name === 'dtc') {
       ensureDtc();
     } else if (name === 'forum') {
@@ -371,10 +381,13 @@
     } catch (e) {
       state.live.error = e.message || String(e);
     }
+    if (state.live.row) recordHistory(state.live.row);
     refreshHeaderPill();
-    // Keep polling on every tab so the DATA tab and the header pill stay live.
+    // Keep polling on every tab so the DATA/DASH tabs and the header pill stay live.
     if (state.tab === 'live') renderLive();
     else if (state.tab === 'data') renderData();
+    else if (state.tab === 'dash') { renderDash(); renderChartOverlay(); }
+    if (state.dash && state.dash.chart && state.tab !== 'dash') renderChartOverlay();
     if (state.live.polling) {
       state.live.timer = setTimeout(liveLoop, state.live.error ? 5000 : POLL_LIVE_MS);
     }
@@ -558,7 +571,7 @@
     else if (kind === 'TEMP') cls = (Number(m.v) > 40 ? 'c-red' : 'c-cyan');
     var unit = (m.u !== undefined && m.u !== null && String(m.u).trim() !== '')
       ? '<span class="unit">' + esc(m.u) + '</span>' : '';
-    return '<div class="tile m-tile"><div class="tile-label">' + esc(m.s || m.l || '') + '</div>' +
+    return '<div class="tile m-tile clickable" data-act="chart" data-key="' + esc(m.s || m.l || '') + '"><div class="tile-label">' + esc(m.s || m.l || '') + '</div>' +
            '<div class="m-value ' + cls + '">' + metricValueText(m) + unit + '</div>' +
            '<div class="tile-sub m-name">' + esc(m.l || '') + '</div></div>';
   }
@@ -678,7 +691,7 @@
     }
     if (!list.length) {
       grid.innerHTML = '<div class="note warn" style="grid-column:1/-1;">The phone is sharing live values, but this app build does not send the full parameter list yet. ' +
-        'Install Sarge Tesla Pro 2.89.0-PRO (or newer) on the phone and run <b>supabase_update.sql</b> in Supabase once.</div>';
+        'Install Sarge Tesla Pro 3.0.0-PRO (or newer) on the phone and run <b>supabase_update.sql</b> in Supabase once.</div>';
       return;
     }
     if (!shown.length) {
@@ -1132,6 +1145,1082 @@
     root.innerHTML = html;
   }
 
+
+  // ======================================================================
+  // Web 3.0 screens (read-only): editable dashboards + tile styles, dedicated
+  // Power / 12V / CAC / Capacity screens and the signal chart overlay.
+  // Mirrors the phone app's 3.0 analytics, rebuilt from the relayed snapshot
+  // (top-level fields + extra.metrics / extra.bricks). Nothing here writes
+  // to the car; layouts are kept in this browser's localStorage only.
+  // ======================================================================
+  var DASH_TEMPLATES = [
+    { name: 'All', keys: [] },
+    { name: 'Dash', keys: ['SOC', 'RANGE', 'BATT V', 'BATT A', 'BATT KW', 'SPEED', 'TEMP MAX', 'TEMP MIN', 'F PWR', 'R PWR', 'HVAC', 'OUTSIDE T'] },
+    { name: 'Power', keys: ['BATT KW', 'MECH TOT', 'F PWR', 'R PWR', 'HVAC', 'DCDC IN', 'DCDC OUT', 'DCDC EFF', 'FR EFF', 'RR EFF', 'FR INPUT', 'RR INPUT', 'FR MECH', 'RR MECH', 'FR DISS', 'RR DISS', 'MAX DISCH', 'MAX REGEN', 'DRIVE MAX', 'REGEN MAX', 'HP COMB', 'BATT V', 'BATT A'] },
+    { name: '12V', keys: ['V12', 'VCC', 'VCD', '12V A', '12V T', 'DCDC V', 'DCDC A', 'DCDC IN', 'DCDC OUT', 'DCDC EFF', 'DCDC IN T', 'DCDC OUT V', 'DCDC OUT A', 'HVAC'] },
+    { name: 'CAC', keys: ['CAC', 'PACK NOM V', 'CAC MIN', 'CAC MAX', 'CAC AVG', 'CAC SPREAD', 'CAC MIN BRICK', 'CAC MAX BRICK', 'SOC', 'CELL AVG', 'CELL MIN', 'CELL MAX', 'CELL DIFF', 'IMBAL', 'BRICK V MIN', 'BRICK V MAX'] },
+    { name: 'Capacity', keys: ['FULL RATED', 'FULL TYP', 'NOM PACK', 'BOL CAPACITY', 'USABLE REM', 'USABLE PACK', 'NOM REM', 'EXPECTED', 'IDEAL REM', 'BUFFER', 'TO FULL', 'SOH', 'CAP LOSS', 'RANGE', 'TYPICAL'] },
+    { name: 'Eff', keys: ['FR EFF', 'RR EFF', 'DCDC EFF', 'AVG CONS', 'CONSUMPTION', 'BATT KW', 'MECH TOT', 'F PWR', 'R PWR', 'HVAC DEM'] },
+    { name: 'Temps', keys: ['TEMP MIN', 'TEMP MAX', 'TEMP AVG', 'TEMP MID', 'TEMP DIFF', 'BATT HEATER', 'HEATER T', 'BATT INLET', 'PT INLET', 'OUTSIDE T', 'INSIDE T', 'F INV T', 'R INV T', 'F STATOR', 'R STATOR', 'F PCB T', 'R PCB T', 'F SINK T', 'R SINK T', 'FR DC CAP', 'RR DC CAP', 'REFRIG T', 'A/C AIR', 'EVAP T', 'HEATER L', 'HEATER R', 'THERM CTRL', 'THERM 400V', '12V T'] },
+    { name: 'BMS', keys: ['SOC', 'SOC MIN', 'SOC MAX', 'SOC AVG', 'VOLT MIN', 'VOLT MAX', 'CELL MIN', 'CELL MAX', 'CELL AVG', 'CELL MID', 'CELL DIFF', 'IMBAL', 'BRICK V MIN', 'BRICK V MAX', 'BRICK DELTA', 'BMS CHG', 'BMS DIS', 'MAX DISCH', 'MAX REGEN', 'BMS STATE', 'HV STATE', 'ISOLATION', 'CHG TOTAL', 'AC TOTAL', 'DC TOTAL', 'REGEN TOTAL', 'DIS TOTAL', 'CHG CYC', 'DIS CYC', 'NOM PACK', 'BOL CAPACITY', 'SOH', 'CAP LOSS', 'NOM REM', 'USABLE REM', 'EXPECTED', 'IDEAL REM', 'BUFFER'] },
+    { name: 'Diag', keys: ['AWD V', 'AWD A', 'AWD RAW A', 'AWD NEG T', 'RWD V', 'RWD A', 'RWD RAW A', 'DI RPM', 'DI PEDAL', 'DI TQ EST', 'DI GEAR', 'DI MPH', 'DI GEAR REQ', 'DI PED A', 'DI PED B', 'DI RR TQ', 'DI FR TQ', 'DI RR INV V', 'DI RR DISS', 'DI RR MECH', 'DI RR STA A', 'DI RR MAX', 'DI RR REGEN', 'DI FR INV V', 'DI FR DISS', 'DI FR MECH', 'DI FR STA A', 'DI FR MAX', 'DCDC IN T', 'DCDC IN W', 'DCDC OUT A', 'DCDC OUT V', 'BMS REGEN KW', 'BMS DISCH KW', 'DBG SOC MIN', 'DBG SOC UI', 'DRV INV ST', 'VEH HOLD', 'INV RDY', 'DBG REGEN', 'CRUISE ST', 'ANALOG MPH', 'SPD UNIT', 'CRUISE MPH', 'DIG SPD', 'DBG PACK KWH', 'DBG REM KWH', 'DBG EXP KWH', 'DBG IDEAL KWH', 'DBG TO FULL', 'DBG BUFFER', 'DBG DIS WH', 'DBG CHG WH', 'BATT ODO MI', 'BMS CHG RETRY', 'BMS LIMP', 'SHIP AIR', 'SHIP LAND', 'SM STATE', 'CHG CUR LIM', 'CHG L1 V', 'CHG L2 V', 'CHG L3 V', 'CHG PHASES', 'PILOT ST', 'CP AC PIN T', 'CP DC PIN T', 'CP DC MODEL T', 'CP DTD ACT', 'CP DTD EXP', 'PACK MASS', 'MAX BUS V', 'MODULE TYPE', 'RR HV ST V', 'FR HV ST V', 'RR DC CBL A', 'FR DC CBL A', 'RR SW KHZ', 'FR SW KHZ', 'CMPD HV A', 'CMPD HV W', 'CMPD HV V', 'CMPD RPM', 'CMPD STATE', 'BRK TMAX NUM', 'BRK TMIN NUM', 'BRK MODEL MAX', 'BRK MODEL MIN', 'BRK VMAX NUM', 'BRK VMIN NUM', 'BRK FRM FLG'] },
+    { name: 'Perf', keys: ['SPEED', 'FR RPM', 'RR RPM', 'F RPM', 'R RPM', 'F TQ', 'R TQ', 'FR STA A', 'RR STA A', 'FR MECH', 'RR MECH', 'FR INPUT', 'RR INPUT', 'FR MAX', 'RR MAX', 'RR REGEN', 'F RATIO', 'R RATIO', 'BRAKE', 'PEDAL', 'REGEN %', 'STEER ANG', 'WRPM'] },
+    { name: 'HVAC', keys: ['HVAC', 'HVAC ON', 'A/C', 'FAN SPD', 'FAN RPM', 'Hvac L', 'Hvac R', 'FLOOR', 'MID', 'WINDOW', 'INSIDE T', 'OUTSIDE T', 'REFRIG T', 'A/C AIR', 'EVAP T', 'HVAC DEM', 'HEATER L', 'HEATER R', 'PTC PWR', 'COOLANT HT'] },
+    { name: 'Battery', keys: ['BATT V', 'BATT A', 'BATT KW', 'SOC', 'BATT TEMP', 'RANGE', 'TYPICAL', 'FULL RATED', 'FULL TYP', 'TO FULL', 'USABLE PACK', 'PACK CAPACITY', 'BOL CAPACITY', 'SOH', 'CAP LOSS', 'AC CHG', 'DC CHG', 'DRIVE TOTAL', 'REGEN TOTAL', 'BATT FLOW', 'BATT INLET', 'BATT MIN', 'HEATER T'] },
+    { name: 'Charging', keys: ['AC CHARGED', 'DC CHARGED', 'AC CHG', 'DC CHG', 'AC TOTAL', 'DC TOTAL', 'CHG TOTAL', 'DIS TOTAL', 'REGEN', 'REGEN TOTAL', 'DRIVEN', 'DRIVE TOTAL', 'CHG CYC', 'DIS CYC', 'CHARGE TIME', 'TO FULL', 'CHG AVAIL', 'CHG LIMIT', 'BMS STATE', 'HV STATE'] },
+    { name: 'Trip', keys: ['TRIP', 'DISTANCE', 'ODO', 'TRIP USE', 'AVG CONS', 'CONSUMPTION', 'SPEED', 'RANGE', 'SOC', 'BATT KW'] }
+  ];
+  var TILE_STYLES = ['AUTO', 'ARC', 'BAR', 'CARD', 'SPARK', 'BIG'];
+  var GAUGE_STYLES = ['ARC', 'BAR', 'CARD'];
+  var DASH_SCREENS = [
+    { id: 'power', label: 'POWER FLOW' },
+    { id: '12v', label: '12V SYSTEM' },
+    { id: 'cac', label: 'CAC' },
+    { id: 'capacity', label: 'CAPACITY' }
+  ];
+  var HIST_MAX = 90;
+
+  function normStyle(v) {
+    var u = String(v === null || v === undefined ? '' : v).trim().toUpperCase();
+    if (u === 'DIGITAL') u = 'CARD';
+    for (var i = 0; i < TILE_STYLES.length; i++) if (TILE_STYLES[i] === u) return u;
+    return '';
+  }
+  function normGauge(v) {
+    var u = String(v === null || v === undefined ? '' : v).trim().toUpperCase();
+    if (u === 'DIGITAL') u = 'CARD';
+    for (var i = 0; i < GAUGE_STYLES.length; i++) if (GAUGE_STYLES[i] === u) return u;
+    return 'ARC';
+  }
+  function cleanTabName(v) {
+    return String(v === null || v === undefined ? '' : v).replace(/[|;,=~]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 24);
+  }
+  function freshDashTabs() {
+    var out = [];
+    for (var i = 0; i < DASH_TEMPLATES.length; i++) out.push({ name: DASH_TEMPLATES[i].name, keys: DASH_TEMPLATES[i].keys.slice(), styles: {} });
+    return out;
+  }
+  function templateFor(name) {
+    for (var i = 0; i < DASH_TEMPLATES.length; i++) if (DASH_TEMPLATES[i].name.toLowerCase() === String(name).toLowerCase()) return DASH_TEMPLATES[i];
+    return null;
+  }
+  function sanitizeTabs(raw) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    for (var i = 0; i < raw.length; i++) {
+      var r = raw[i];
+      if (!r || typeof r !== 'object') continue;
+      var name = cleanTabName(r.name);
+      if (!name) continue;
+      var keys = [];
+      if (Array.isArray(r.keys)) {
+        for (var k = 0; k < r.keys.length; k++) {
+          var key = String(r.keys[k] === null || r.keys[k] === undefined ? '' : r.keys[k]).trim().slice(0, 40);
+          if (key) keys.push(key);
+        }
+      }
+      var styles = {};
+      if (r.styles && typeof r.styles === 'object') {
+        var names = Object.keys(r.styles);
+        for (var s = 0; s < names.length; s++) {
+          var st = normStyle(r.styles[names[s]]);
+          if (st && st !== 'AUTO') styles[String(names[s]).slice(0, 40)] = st;
+        }
+      }
+      out.push({ name: name, keys: keys, styles: styles });
+    }
+    var seen = {}, uniq = [];
+    for (var u = 0; u < out.length; u++) {
+      var lk = out[u].name.toLowerCase();
+      if (!seen[lk]) { seen[lk] = true; uniq.push(out[u]); }
+    }
+    return uniq;
+  }
+  function loadDashState() {
+    var saved = loadJson(STORE_DASH) || {};
+    var tabs = sanitizeTabs(saved.tabs);
+    if (!tabs.length) tabs = freshDashTabs();
+    // Restore built-in dashboards added in a later release (same as the phone).
+    var have = {};
+    for (var i = 0; i < tabs.length; i++) have[tabs[i].name.toLowerCase()] = true;
+    for (var j = 0; j < DASH_TEMPLATES.length; j++) {
+      var t = DASH_TEMPLATES[j];
+      if (!have[t.name.toLowerCase()]) tabs.push({ name: t.name, keys: t.keys.slice(), styles: {} });
+    }
+    var active = isNum(saved.active) ? Math.floor(Number(saved.active)) : -1;
+    if (!(active >= 0 && active < tabs.length)) active = -1;
+    if (active < 0) {
+      for (var d = 0; d < tabs.length; d++) if (tabs[d].name.toLowerCase() === 'dash') active = d;
+    }
+    if (active < 0) active = 0;
+    return {
+      ready: true, tabs: tabs, active: active, gauge: normGauge(saved.gauge), screen: '', edit: false,
+      addOpen: false, addQ: '', chart: null, built: false, note: '', _bodyHtml: ''
+    };
+  }
+  function ensureDash() {
+    if (!state.dash || !state.dash.ready) state.dash = loadDashState();
+    return state.dash;
+  }
+  function saveDashPrefs() {
+    var d = ensureDash();
+    saveJson(STORE_DASH, { tabs: d.tabs, active: d.active, gauge: d.gauge });
+  }
+  function activeTab() {
+    var d = ensureDash();
+    return d.tabs[d.active] || d.tabs[0];
+  }
+  function isAllName(tab) { return !!tab && String(tab.name).toLowerCase() === 'all'; }
+  function tabNeedsMaterialize(tab) { return isAllName(tab) && !(tab.keys && tab.keys.length); }
+  function tabHasKey(tab, key) {
+    var up = String(key).toUpperCase();
+    var keys = (tab && tab.keys) || [];
+    for (var i = 0; i < keys.length; i++) if (String(keys[i]).toUpperCase() === up) return true;
+    return false;
+  }
+  function tabShowsKey(tab, key) {
+    if (!tab) return false;
+    if (tab.keys && tab.keys.length) return tabHasKey(tab, key);
+    return isAllName(tab);
+  }
+  function metricMap(list) {
+    var map = {};
+    for (var i = 0; i < (list || []).length; i++) {
+      var m = list[i];
+      var k = String(m && m.s !== undefined && m.s !== null ? m.s : '').trim().toUpperCase();
+      if (!k) continue;
+      if (!Object.prototype.hasOwnProperty.call(map, k)) map[k] = m;
+    }
+    return map;
+  }
+  function mapKeys(map) {
+    var out = [], names = Object.keys(map);
+    for (var i = 0; i < names.length; i++) out.push(String(map[names[i]].s));
+    return out;
+  }
+  function visibleKeys(tab, map) {
+    if (!tab) return [];
+    if (tab.keys && tab.keys.length) return tab.keys;
+    if (isAllName(tab)) return mapKeys(map);
+    return [];
+  }
+  function materializeTab(tab, map) {
+    if (!tabNeedsMaterialize(tab)) return false;
+    var keys = mapKeys(map || {});
+    if (!keys.length) return false;
+    tab.keys = keys;
+    return true;
+  }
+  function tabStyle(tab, key) {
+    if (!tab || !tab.styles) return 'AUTO';
+    var up = String(key).toUpperCase();
+    var names = Object.keys(tab.styles);
+    for (var i = 0; i < names.length; i++) {
+      if (names[i].toUpperCase() === up) { var st = normStyle(tab.styles[names[i]]); return st || 'AUTO'; }
+    }
+    return 'AUTO';
+  }
+  function setTabStyle(tab, key, style) {
+    if (!tab.styles) tab.styles = {};
+    var up = String(key).toUpperCase();
+    var names = Object.keys(tab.styles);
+    for (var i = 0; i < names.length; i++) if (names[i].toUpperCase() === up) delete tab.styles[names[i]];
+    if (style && style !== 'AUTO') tab.styles[String(key)] = style;
+  }
+  function resolveStyle(style) {
+    var d = ensureDash();
+    if (!style || style === 'AUTO') return d.gauge;
+    return style;
+  }
+
+  // ---------- rolling history (one sample per fresh relay snapshot) ----------
+  function recordHistory(row) {
+    ensureDash();
+    var list = dataMetrics(row);
+    if (!list.length) return;
+    var h = state.hist;
+    var stamp = String((row && row.updated_at) || (row && row.phone_ts) || '');
+    if (stamp && stamp === h.stamp) return;
+    var now = Date.now();
+    if (h.lastAt && now - h.lastAt < 900) return;
+    h.stamp = stamp; h.lastAt = now;
+    var seen = {};
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (String(m.k || '').toUpperCase() === 'STATE') continue;
+      if (!isNum(m.v)) continue;
+      var k = String(m.s || '').trim().toUpperCase();
+      if (!k) continue;
+      seen[k] = true;
+      var buf = h.buffers[k];
+      if (!buf) { buf = []; h.buffers[k] = buf; }
+      buf.push(Number(m.v));
+      if (buf.length > HIST_MAX) buf.shift();
+    }
+    var names = Object.keys(h.buffers);
+    for (var j = 0; j < names.length; j++) if (!seen[names[j]]) delete h.buffers[names[j]];
+  }
+  function histFor(key) {
+    var h = state.hist;
+    return (h && h.buffers && h.buffers[String(key).toUpperCase()]) || [];
+  }
+  function resetHist() { state.hist = { stamp: '', lastAt: 0, buffers: {} }; }
+
+  // ---------- lookups for the dedicated screens ----------
+  function listm(list, short, kind) {
+    var up = String(short).toUpperCase();
+    var kd = kind ? String(kind).toUpperCase() : '';
+    var first = null;
+    for (var i = 0; i < (list || []).length; i++) {
+      var m = list[i];
+      if (String(m.s || '').trim().toUpperCase() !== up) continue;
+      if (!first && isNum(m.v)) first = m;
+      if (kd && String(m.k || '').toUpperCase() === kd && isNum(m.v)) return m;
+    }
+    return first;
+  }
+  function mv(list, short, kind) {
+    var m = listm(list, short, kind);
+    return m && isNum(m.v) ? Number(m.v) : null;
+  }
+  function mvFirst(list, shorts) {
+    for (var i = 0; i < shorts.length; i++) {
+      var v = mv(list, shorts[i]);
+      if (v !== null) return v;
+    }
+    return null;
+  }
+  function fopt(v, digits, unit) {
+    if (v === null || v === undefined || !isNum(v)) return '--' + (unit ? ' ' + unit : '');
+    return fmt(v, digits) + (unit ? ' ' + unit : '');
+  }
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+  function fracOf(v, lo, hi) {
+    if (v === null || v === undefined || !isNum(v) || !(hi > lo)) return 0;
+    return clamp01((Number(v) - lo) / (hi - lo));
+  }
+
+  var COL = { cyan: '#38bdf8', violet: '#a78bfa', amber: '#fbbf24', green: '#34d399', red: '#f87171', dim: '#64748b', white: '#e5edf5' };
+
+  // ---------- tile visuals (mirror of the phone's MetricCard) ----------
+  function metricColorCls(m) {
+    var kind = String(m.k || '').toUpperCase();
+    if (kind === 'PERCENT') return 'c-amber';
+    if (kind === 'TEMP') return (isNum(m.v) && Number(m.v) > 40) ? 'c-red' : 'c-cyan';
+    return 'c-cyan';
+  }
+  function metricColorHex(m) {
+    var cls = metricColorCls(m);
+    if (cls === 'c-amber') return COL.amber;
+    if (cls === 'c-red') return COL.red;
+    return COL.cyan;
+  }
+  function metricFraction(m, samples) {
+    var v = Number(m.v);
+    if (!isNum(v) || !isFinite(v)) return 0;
+    if (samples && samples.length >= 3) {
+      var mn = samples[0], mx = samples[0];
+      for (var i = 1; i < samples.length; i++) { if (samples[i] < mn) mn = samples[i]; if (samples[i] > mx) mx = samples[i]; }
+      var lo = Math.min(mn, v), hi = Math.max(mx, v);
+      var span = hi - lo;
+      if (span > 1e-6) return clamp01((v - lo) / span);
+    }
+    var kind = String(m.k || '').toUpperCase();
+    if (kind === 'PERCENT') return clamp01(v / 100);
+    if (kind === 'TEMP') return clamp01((v + 20) / 80);
+    if (kind === 'VOLTAGE') return v < 10 ? clamp01((v - 2.5) / 1.7) : clamp01((v - 250) / 200);
+    if (kind === 'CURRENT') return clamp01((v + 300) / 600);
+    if (kind === 'POWER') return clamp01((v + 300) / 600);
+    if (kind === 'ENERGY') return clamp01(v / 100);
+    return 0.5;
+  }
+  function sparkSvg(samples, colorHex, fill) {
+    var w = 100, h = 30, pad = 3;
+    if (!samples || !samples.length) {
+      return '<svg class="dt-spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">' +
+             '<line x1="0" y1="18" x2="100" y2="18" stroke="rgba(255,255,255,0.18)" stroke-width="1" stroke-dasharray="3 3"></line></svg>';
+    }
+    var n = samples.length, mn = samples[0], mx = samples[0];
+    for (var i = 1; i < n; i++) { if (samples[i] < mn) mn = samples[i]; if (samples[i] > mx) mx = samples[i]; }
+    var span = mx - mn;
+    if (span <= 1e-9) span = 1;
+    var pts = [];
+    for (var p = 0; p < n; p++) {
+      var x = n === 1 ? 50 : (w * p / (n - 1));
+      var y = h - pad - ((samples[p] - mn) / span) * (h - pad * 2);
+      pts.push(x.toFixed(2) + ',' + y.toFixed(2));
+    }
+    var out = '';
+    if (fill && n > 1) out += '<polygon points="' + pts.join(' ') + ' 100,29.4 0,29.4" fill="' + colorHex + '" fill-opacity="0.18"></polygon>';
+    if (n > 1) out += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + colorHex + '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></polyline>';
+    return '<svg class="dt-spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">' + out + '</svg>';
+  }
+  function arcSvg(frac, colorHex) {
+    var cx = 20, cy = 20, r = 15, start = 135, sweep = 270;
+    function pt(deg) {
+      var a = deg * Math.PI / 180;
+      return (cx + r * Math.cos(a)).toFixed(2) + ' ' + (cy + r * Math.sin(a)).toFixed(2);
+    }
+    var f = clamp01(frac);
+    var h = '<svg class="dt-arc" viewBox="0 0 40 40" width="46" height="46" aria-hidden="true">' +
+            '<path d="M ' + pt(start) + ' A ' + r + ' ' + r + ' 0 1 1 ' + pt(start + sweep) + '" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="4" stroke-linecap="round"></path>';
+    if (f > 0.004) {
+      var large = (sweep * f) > 180 ? 1 : 0;
+      h += '<path d="M ' + pt(start) + ' A ' + r + ' ' + r + ' 0 ' + large + ' 1 ' + pt(start + sweep * f) + '" fill="none" stroke="' + colorHex + '" stroke-width="4" stroke-linecap="round"></path>';
+    }
+    return h + '</svg>';
+  }
+
+  function dashTile(tab, key, m, edit) {
+    var explicit = tabStyle(tab, key);
+    var style = resolveStyle(explicit);
+    var numeric = isNum(m.v) && String(m.k || '').toUpperCase() !== 'STATE';
+    if (!numeric && (style === 'ARC' || style === 'BAR' || style === 'SPARK')) style = 'CARD';
+    var samples = histFor(m.s || key);
+    var frac = numeric ? metricFraction(m, samples) : 0;
+    var colorCls = metricColorCls(m);
+    var colorHex = metricColorHex(m);
+    var valHtml = metricValueText(m);
+    var unit = (m.u !== undefined && m.u !== null && String(m.u).trim() !== '') ? '<span class="unit">' + esc(m.u) + '</span>' : '';
+    var big = style === 'BIG';
+    var cls = 'dash-tile tile-' + style.toLowerCase() + (big ? ' tile-big' : '');
+    var kesc = esc(key);
+    var h = '<div class="' + cls + '" data-act="chart" data-key="' + esc(m.s || key) + '">';
+    if (edit) {
+      h += '<div class="dt-edit">' +
+           '<button class="dt-ebtn dt-eb-style" data-act="tstyle" data-key="' + kesc + '">STYLE ' + esc(explicit) + '</button>' +
+           '<button class="dt-ebtn" data-act="tup" data-key="' + kesc + '">▲</button>' +
+           '<button class="dt-ebtn" data-act="tdown" data-key="' + kesc + '">▼</button>' +
+           '<button class="dt-ebtn dt-eb-del" data-act="tremove" data-key="' + kesc + '">✕</button></div>';
+    }
+    h += '<div class="tile-label">' + esc(m.s || key) + '</div>';
+    if (style === 'ARC') {
+      h += '<div class="dt-val-row"><div class="dt-val ' + colorCls + '">' + valHtml + unit + '</div>' + arcSvg(frac, colorHex) + '</div>';
+    } else if (style === 'BAR') {
+      h += '<div class="dt-val-row"><div class="dt-val ' + colorCls + '">' + valHtml + unit + '</div></div>' +
+           '<div class="dt-bar-track"><div class="dt-bar-fill" style="width:' + Math.max(2, frac * 100).toFixed(1) + '%;background-color:' + colorHex + ';"></div></div>';
+    } else if (style === 'SPARK' || style === 'BIG') {
+      h += '<div class="dt-val-row"><div class="dt-val ' + colorCls + '">' + valHtml + unit + '</div></div>' + sparkSvg(samples, colorHex, style === 'SPARK');
+    } else {
+      h += '<div class="dt-val-row"><div class="dt-val ' + colorCls + '">' + valHtml + unit + '</div></div>' +
+           '<div class="dt-name">' + esc(m.l || '') + '</div>';
+    }
+    h += '<div class="dt-foot"><span class="dt-accent" style="background-color:' + colorHex + ';"></span>' +
+         (explicit !== 'AUTO' ? '<span class="dt-style">' + esc(style) + '</span>' : '') + '</div>';
+    h += '</div>';
+    return h;
+  }
+
+  function buildTabHtml(tab, list, row) {
+    var map = metricMap(list);
+    if (!row) {
+      return '<div class="card"><div class="muted" style="padding:6px 0;">No snapshot from the phone yet. The dashboards fill in as soon as the phone shares live data. ' +
+        'Open Sarge Tesla Pro on the phone, sign in to the Forum, then Options → CAR SCREEN (WEB) → Share live to web.</div></div>';
+    }
+    if (!list.length) {
+      return '<div class="card"><div class="note warn" style="margin:0;">The phone is sharing live values, but this app build does not send the full parameter list yet. ' +
+        'Install Sarge Tesla Pro 3.0.0-PRO (or newer) on the phone and run <b>supabase_update.sql</b> in Supabase once.</div></div>';
+    }
+    var keys = visibleKeys(tab, map);
+    if (!keys.length) {
+      return '<div class="card"><h2>' + esc(tab.name) + ' <span class="sub">0 signals</span></h2>' +
+        '<div class="muted">This dashboard has no signals yet. Turn on <b>EDIT</b>, tap <b>＋ ADD SIGNAL</b> and pick the values you want to watch.</div></div>';
+    }
+    var present = [], missing = [], seen = {};
+    for (var i = 0; i < keys.length; i++) {
+      var k = String(keys[i]);
+      var up = k.toUpperCase();
+      if (seen[up]) continue;
+      seen[up] = true;
+      var m = map[up];
+      if (m) present.push({ key: k, m: m }); else missing.push(k);
+    }
+    var autoAll = isAllName(tab) && !(tab.keys && tab.keys.length);
+    var sub = autoAll ? 'all live signals' : (present.length + (present.length === 1 ? ' signal' : ' signals'));
+    var h = '<div class="card"><div class="row spread wrap"><h2 style="margin:0 0 8px;">' + esc(tab.name) + ' <span class="sub">' + esc(sub) + '</span></h2></div>';
+    if (!present.length) {
+      h += '<div class="muted" style="padding:6px 0 2px;">None of the signals on this dashboard have been reported by the phone yet.</div>';
+    } else {
+      h += '<div class="dash-grid">';
+      for (var p = 0; p < present.length; p++) h += dashTile(tab, present[p].key, present[p].m, !!state.dash.edit);
+      h += '</div>';
+    }
+    if (missing.length) {
+      var names = [];
+      for (var q = 0; q < missing.length && q < 14; q++) names.push(missing[q]);
+      h += '<div class="tool-note">' + missing.length + ' signal' + (missing.length === 1 ? '' : 's') + ' on this dashboard ' +
+           (missing.length === 1 ? 'has' : 'have') + ' no value in the current snapshot' +
+           (missing.length <= 14 ? ' (' + esc(names.join(', ')) + ')' : '') + '. They appear here as soon as the phone reports them.</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  // ---------- dedicated read-only screens (mirror EnergyScreens.kt) ----------
+  function screenHead(title, sub) {
+    return '<div class="card"><div class="screen-head"><h2>' + esc(title) + ' <span class="sub">' + esc(sub) + '</span></h2>' +
+      '<button class="btn btn-sm btn-cyan" data-act="dash-screen" data-screen="">← BACK TO DASHBOARD</button></div>' +
+      '<div class="muted small">Read-only live view built from the phone relay · refreshes every ' + (POLL_LIVE_MS / 1000) + ' s · nothing here writes to the car.</div></div>';
+  }
+  function sectionTitle(text, colorCls) {
+    return '<div class="tool-section ' + (colorCls || 'c-cyan') + '">' + esc(text) + '</div>';
+  }
+  function hStat(label, valueTxt, unit, colorCls) {
+    return '<div class="stat-tile"><div class="stat-label">' + esc(label) + '</div>' +
+      '<div class="stat-value ' + (colorCls || 'c-cyan') + '">' + esc(valueTxt) +
+      (unit ? '<span class="unit">' + esc(unit) + '</span>' : '') + '</div></div>';
+  }
+  function statRow(tiles) { return '<div class="stat-row">' + tiles.join('') + '</div>'; }
+  function tbar(label, frac, valueTxt, colorHex, negative) {
+    var w = Math.max(2, clamp01(frac) * 100).toFixed(1);
+    return '<div class="tbar"><div class="tbar-head"><span class="tbar-label">' + esc(label) + '</span>' +
+      '<span class="tbar-val ' + (negative ? 'c-amber' : 'c-white') + '">' + esc(valueTxt) + '</span></div>' +
+      '<div class="tbar-track"><div class="tbar-fill" style="width:' + w + '%;background-color:' + colorHex + ';"></div></div></div>';
+  }
+  function kvRow(label, valueTxt, colorCls) {
+    return '<div class="tbar-kv"><span class="tbar-k">' + esc(label) + '</span><span class="tbar-v ' + (colorCls || '') + '">' + esc(valueTxt) + '</span></div>';
+  }
+  function miniRow(l1, v1, l2, v2) {
+    return '<div class="mini-row"><span class="mini-k">' + esc(String(l1).toUpperCase()) + '</span><span class="mini-v">' + esc(v1) + '</span></div>' +
+           '<div class="mini-row"><span class="mini-k">' + esc(String(l2).toUpperCase()) + '</span><span class="mini-v">' + esc(v2) + '</span></div>';
+  }
+  function driveBlock(name, colorHex, u) {
+    var eff = (u.input !== null && u.input > 0.05 && u.mech !== null) ? u.mech / u.input * 100 : null;
+    var effCls = (eff !== null && eff > 80) ? 'c-green' : 'c-amber';
+    var h = '<div class="drive-head"><span class="drive-name" style="color:' + colorHex + ';">' + esc(name) + '</span>' +
+            '<span class="drive-eff ' + effCls + '">EFF ' + (eff !== null ? fmt(eff, 1) + '%' : '--') + '</span></div>';
+    h += '<div class="mini-grid">' +
+      miniRow('Input', fopt(u.input, 1, 'kW'), 'Mechanical', fopt(u.mech, 1, 'kW')) +
+      miniRow('Loss', fopt(u.diss, 2, 'kW'), 'Power HP', fopt(u.hp, 0, 'hp')) +
+      miniRow('Speed', fopt(u.speed, 0, 'rpm'), 'Torque', fopt(u.tq, 0, 'Nm')) +
+      miniRow('Current', fopt(u.current, 0, 'A'), 'Max drive', fopt(u.maxDrive, 0, 'kW')) +
+      '</div>';
+    return h;
+  }
+
+  function powerScreenHtml(list, row) {
+    var battKw = row && isNum(row.pack_power_kw) ? Number(row.pack_power_kw) : mv(list, 'BATT KW', 'POWER');
+    var packV = row && isNum(row.pack_voltage_v) ? Number(row.pack_voltage_v) : mv(list, 'BATT V', 'VOLTAGE');
+    var packA = row && isNum(row.pack_current_a) ? Number(row.pack_current_a) : mv(list, 'BATT A', 'CURRENT');
+    var mech = row && isNum(row.mech_power_kw) ? Number(row.mech_power_kw) : mv(list, 'MECH TOT', 'POWER');
+    var frontIn = mv(list, 'FR INPUT', 'POWER');
+    var rearIn = mv(list, 'RR INPUT', 'POWER');
+    var hvac = mv(list, 'HVAC', 'POWER');
+    if (hvac === null) hvac = mv(list, 'HVAC PWR', 'POWER');
+    if (hvac === null) hvac = mv(list, 'HP COMB', 'POWER');
+    var dcdc = mv(list, 'DCDC IN', 'POWER');
+    var cons = [frontIn, rearIn, hvac, dcdc], sum = 0, cnt = 0;
+    for (var i = 0; i < cons.length; i++) if (cons[i] !== null) { sum += cons[i]; cnt++; }
+    var consumers = cnt ? sum : null;
+    var balance = (battKw !== null && consumers !== null) ? battKw - consumers : null;
+    var scale = Math.max(Math.abs(battKw || 0), Math.abs(frontIn || 0), Math.abs(rearIn || 0), Math.abs(mech || 0), 50);
+    function barFrac(v) { return v === null ? 0 : clamp01(Math.abs(v) / scale); }
+    var h = screenHead('POWER FLOW', 'Battery to motors, HVAC and DC-DC · live');
+    h += statRow([
+      hStat('Battery power', fopt(battKw, 1), 'kW', 'c-cyan'),
+      hStat('Battery voltage', fopt(packV, 1), 'V', 'c-amber'),
+      hStat('Mech total', fopt(mech, 1), 'kW', 'c-green')
+    ]);
+    h += statRow([
+      hStat('Battery current', fopt(packA, 1), 'A', 'c-violet'),
+      hStat('Front input', fopt(frontIn, 1), 'kW', 'c-cyan'),
+      hStat('Rear input', fopt(rearIn, 1), 'kW', 'c-amber')
+    ]);
+    h += sectionTitle('POWER FLOW  //  LIVE DRAWS', 'c-cyan');
+    h += '<div class="tool-card">' +
+      tbar('BATTERY', barFrac(battKw), fopt(battKw, 1, 'kW'), COL.cyan, battKw !== null && battKw < 0) +
+      tbar('FRONT MOTOR INPUT', barFrac(frontIn), fopt(frontIn, 1, 'kW'), COL.violet, frontIn !== null && frontIn < 0) +
+      tbar('REAR MOTOR INPUT', barFrac(rearIn), fopt(rearIn, 1, 'kW'), COL.amber, rearIn !== null && rearIn < 0) +
+      tbar('MECHANICAL TOTAL', barFrac(mech), fopt(mech, 1, 'kW'), COL.green, mech !== null && mech < 0) +
+      tbar('HVAC', barFrac(hvac), fopt(hvac, 1, 'kW'), COL.cyan, false) +
+      tbar('DC-DC INPUT', barFrac(dcdc), fopt(dcdc, 1, 'kW'), COL.dim, false) +
+      kvRow('ACCOUNTED CONSUMERS', fopt(consumers, 1, 'kW')) +
+      kvRow('UNACCOUNTED / LOSSES', fopt(balance, 1, 'kW'), 'c-amber') +
+      '</div>';
+    h += sectionTitle('DRIVE UNITS', 'c-violet');
+    var front = {
+      input: frontIn, mech: mv(list, 'FR MECH', 'POWER'), diss: mv(list, 'FR DISS', 'POWER'), hp: mv(list, 'FR MECH HP'),
+      speed: mvFirst(list, ['FR RPM', 'DI RPM']), tq: mvFirst(list, ['FR TQ', 'F TQ', 'FR TQ EST']),
+      current: mvFirst(list, ['FR STA A', 'DI FR STA A']), maxDrive: mvFirst(list, ['FR MAX', 'DI FR MAX'])
+    };
+    var rear = {
+      input: rearIn, mech: mv(list, 'RR MECH', 'POWER'), diss: mv(list, 'RR DISS', 'POWER'), hp: mv(list, 'RR MECH HP'),
+      speed: mvFirst(list, ['RR RPM', 'DI RPM']), tq: mvFirst(list, ['RR TQ', 'R TQ', 'RR TQ EST']),
+      current: mvFirst(list, ['RR STA A', 'DI RR STA A']), maxDrive: mvFirst(list, ['RR MAX', 'DI RR MAX'])
+    };
+    h += '<div class="tool-card">' + driveBlock('FRONT MOTOR', COL.violet, front) + '<div class="tool-divider"></div>' + driveBlock('REAR MOTOR', COL.amber, rear) + '</div>';
+    h += sectionTitle('LOSSES & LIMITS', 'c-green');
+    h += statRow([
+      hStat('Drive loss', fopt(mv(list, 'DISSIPATION', 'POWER'), 2), 'kW', 'c-amber'),
+      hStat('Front loss', fopt(front.diss, 2), 'kW', 'c-cyan'),
+      hStat('Rear loss', fopt(rear.diss, 2), 'kW', 'c-cyan')
+    ]);
+    h += statRow([
+      hStat('Max discharge', fopt(mv(list, 'MAX DISCH', 'POWER'), 0), 'kW', 'c-green'),
+      hStat('Max regen', fopt(mv(list, 'MAX REGEN', 'POWER'), 0), 'kW', 'c-green'),
+      hStat('HVAC demand', fopt(mv(list, 'HVAC DEM', 'POWER'), 1), 'kW', 'c-cyan')
+    ]);
+    h += '<div class="tool-note">Power values are decoded from CAN frames. Positive battery power = discharge, negative = regen or charging.</div>';
+    return h;
+  }
+
+  function twelveScreenHtml(list, row) {
+    var v12 = row && isNum(row.v12_v) ? Number(row.v12_v) : mv(list, 'V12', 'VOLTAGE');
+    var v12A = mv(list, '12V A', 'CURRENT');
+    var v12T = mv(list, '12V T', 'TEMP');
+    var loadW = (v12 !== null && v12A !== null) ? v12 * v12A : null;
+    var dcdcV = mv(list, 'DCDC V', 'VOLTAGE');
+    var dcdcA = mv(list, 'DCDC A', 'CURRENT');
+    var dcdcIn = mv(list, 'DCDC IN', 'POWER');
+    var dcdcOut = mv(list, 'DCDC OUT', 'POWER');
+    var eff = (dcdcIn !== null && dcdcIn > 0.02 && dcdcOut !== null) ? dcdcOut / dcdcIn * 100 : mv(list, 'DCDC EFF', 'PERCENT');
+    var loss = (dcdcIn !== null && dcdcOut !== null) ? dcdcIn - dcdcOut : null;
+    var railOk = v12 !== null && v12 >= 12.6 && v12 <= 15.2;
+    var railCls = v12 === null ? 'c-dim' : (railOk ? 'c-green' : (v12 < 11.8 ? 'c-red' : 'c-amber'));
+    var railHex = v12 === null ? COL.dim : (railOk ? COL.green : (v12 < 11.8 ? COL.red : COL.amber));
+    var railMsg = v12 === null ? 'WAITING FOR 12V DATA' : (railOk ? '12V RAIL HEALTHY' : (v12 < 11.8 ? '12V RAIL LOW - CHECK BATTERY OR DC-DC' : '12V RAIL OUTSIDE NORMAL WINDOW'));
+    var amb = row && isNum(row.ambient_temp_c) ? Number(row.ambient_temp_c) : mv(list, 'OUTSIDE T', 'TEMP');
+    var h = screenHead('12V SYSTEM', '12V rail, DC-DC converter and temperatures · live');
+    h += statRow([
+      hStat('V12 rail', fopt(v12, 2), 'V', railCls),
+      hStat('12V load', fopt(loadW, 0), 'W', 'c-amber'),
+      hStat('12V current', fopt(v12A, 1), 'A', 'c-cyan')
+    ]);
+    h += '<div class="tool-card"><div class="rail-line"><span class="rail-dot" style="background-color:' + railHex + ';"></span>' +
+         '<div class="rail-text"><b class="' + railCls + '">' + esc(railMsg) + '</b>' +
+         '<span>Healthy range 12.6 - 15.2 V while the DC-DC converter is active.</span></div></div></div>';
+    h += sectionTitle('DC-DC CONVERTER', 'c-cyan');
+    h += statRow([
+      hStat('DC-DC output', fopt(dcdcV, 2), 'V', 'c-cyan'),
+      hStat('DC-DC current', fopt(dcdcA, 1), 'A', 'c-cyan'),
+      hStat('Efficiency', fopt(eff, 1), '%', 'c-green')
+    ]);
+    h += statRow([
+      hStat('DC-DC input', fopt(dcdcIn, 2), 'kW', 'c-violet'),
+      hStat('DC-DC output', fopt(dcdcOut, 2), 'kW', 'c-green'),
+      hStat('DC-DC loss', fopt(loss, 2), 'kW', 'c-amber')
+    ]);
+    if (eff !== null || dcdcIn !== null) {
+      h += '<div class="tool-card">' +
+        tbar('DC-DC INPUT POWER', fracOf(dcdcIn, 0, 4), fopt(dcdcIn, 2, 'kW'), COL.violet, false) +
+        tbar('DC-DC OUTPUT POWER', fracOf(dcdcOut, 0, 4), fopt(dcdcOut, 2, 'kW'), COL.cyan, false) +
+        tbar('DC-DC EFFICIENCY', fracOf(eff, 0, 100), fopt(eff, 1, '%'), COL.green, false) + '</div>';
+    }
+    h += sectionTitle('TEMPERATURES', 'c-amber');
+    h += statRow([
+      hStat('12V temp', fopt(v12T, 1), '°C', 'c-amber'),
+      hStat('DC-DC inlet', fopt(mv(list, 'PT INLET', 'TEMP'), 1), '°C', 'c-cyan'),
+      hStat('Outside', fopt(amb, 1), '°C', 'c-cyan')
+    ]);
+    h += '<div class="tool-note">Low-voltage readings only. Sarge never writes to the 12V system or the DC-DC converter.</div>';
+    return h;
+  }
+
+  function cacScreenHtml(list, row) {
+    var ex = dataExtras(row);
+    var arr = ex && Array.isArray(ex.bricks) ? ex.bricks : null;
+    var validIdx = [], validVolts = [];
+    if (arr) {
+      for (var i = 0; i < arr.length; i++) {
+        var bv = arr[i];
+        if (isNum(bv) && Number(bv) > 0) { validIdx.push(i); validVolts.push(Number(bv)); }
+      }
+    }
+    var count = arr ? arr.length : 0;
+    var n = validVolts.length ? validVolts.length : count;
+    var energy = mv(list, 'NOM PACK', 'ENERGY');
+    if (energy === null) energy = mv(list, 'PACK CAPACITY', 'ENERGY');
+    var sum = 0;
+    for (var s = 0; s < validVolts.length; s++) sum += validVolts[s];
+    var packV = row && isNum(row.pack_voltage_v) ? Number(row.pack_voltage_v) : mv(list, 'BATT V', 'VOLTAGE');
+    var cellAvg = validVolts.length ? sum / validVolts.length : ((packV !== null && n > 0) ? packV / n : null);
+    var cacPack = (energy !== null && cellAvg !== null && n > 0) ? energy * 1000 / (cellAvg * n) : null;
+    if (packV === null && sum > 0) packV = sum;
+    var per = [];
+    if (energy !== null && validVolts.length) {
+      for (var p = 0; p < validIdx.length; p++) per.push({ idx: validIdx[p] + 1, ah: energy * 1000 / (n * validVolts[p]) });
+    }
+    var cMin = null, cMax = null, ahSum = 0, maxAh = 1;
+    for (var q = 0; q < per.length; q++) {
+      if (cMin === null || per[q].ah < cMin.ah) cMin = per[q];
+      if (cMax === null || per[q].ah > cMax.ah) cMax = per[q];
+      ahSum += per[q].ah;
+      if (per[q].ah > maxAh) maxAh = per[q].ah;
+    }
+    var cacAvg = per.length ? ahSum / per.length : null;
+    var cacSpread = (cMin && cMax) ? cMax.ah - cMin.ah : null;
+    var soc = row && isNum(row.soc) ? Number(row.soc) : mv(list, 'SOC', 'PERCENT');
+    var h = screenHead('CAC', 'Calculated Ah capacity per brick · live');
+    h += statRow([
+      hStat('Pack CAC', fopt(cacPack, 1), 'Ah', 'c-green'),
+      hStat('Nominal pack', fopt(energy, 1), 'kWh', 'c-cyan'),
+      hStat('Bricks', n > 0 ? String(n) : '--', '', 'c-violet')
+    ]);
+    h += statRow([
+      hStat('Pack voltage', fopt(packV, 1), 'V', 'c-cyan'),
+      hStat('Cell average', fopt(cellAvg, 3), 'V', 'c-cyan'),
+      hStat('SOC', fopt(soc, 1), '%', 'c-amber')
+    ]);
+    h += statRow([
+      hStat('CAC min', fopt(cMin ? cMin.ah : null, 1), 'Ah', 'c-amber'),
+      hStat('CAC max', fopt(cMax ? cMax.ah : null, 1), 'Ah', 'c-green'),
+      hStat('CAC spread', fopt(cacSpread, 2), 'Ah', 'c-red')
+    ]);
+    if (per.length) {
+      h += '<div class="tool-note">LOWEST: BRICK ' + (cMin ? cMin.idx : '--') + ' &nbsp;·&nbsp; HIGHEST: BRICK ' + (cMax ? cMax.idx : '--') + ' &nbsp;·&nbsp; AVERAGE: ' + esc(fopt(cacAvg, 1)) + ' Ah</div>';
+      h += sectionTitle('PER-BRICK CAC  //  ' + n + ' BRICKS', 'c-green');
+      h += '<div class="tool-card cac-list">';
+      for (var r = 0; r < per.length; r++) {
+        var it = per[r];
+        var frac = clamp01(it.ah / (maxAh * 1.02));
+        var colHex = (cMin && it.idx === cMin.idx) ? COL.amber : ((cMax && it.idx === cMax.idx) ? COL.green : COL.cyan);
+        var num = String(it.idx);
+        while (num.length < 3) num = '0' + num;
+        h += '<div class="cac-row"><span class="cac-idx">' + num + '</span>' +
+             '<div class="cac-track"><div class="cac-fill" style="width:' + Math.max(2, frac * 100).toFixed(1) + '%;background-color:' + colHex + ';"></div></div>' +
+             '<span class="cac-val" style="color:' + colHex + ';">' + fmt(it.ah, 1) + '</span></div>';
+      }
+      h += '</div>';
+    } else {
+      h += '<div class="tool-card"><b class="c-amber">PER-BRICK CAC NEEDS BRICK VOLTAGES</b>' +
+           '<div class="tool-note">' + (cacPack !== null
+              ? 'Showing pack-level estimate only. Connect OBD and wait for brick voltage frames to see every brick.'
+              : 'Connect OBD and wait for brick voltage frames and nominal full pack energy.') + '</div></div>';
+    }
+    h += '<div class="tool-note">CAC = nominal full pack energy (Wh) / (average cell voltage × brick count). Per-brick values distribute the pack energy across bricks; lower-voltage bricks read slightly higher.</div>';
+    return h;
+  }
+
+  function capacityScreenHtml(list, row) {
+    var nom = mv(list, 'NOM PACK', 'ENERGY');
+    if (nom === null) nom = mv(list, 'PACK CAPACITY', 'ENERGY');
+    var bol = mv(list, 'BOL CAPACITY', 'ENERGY');
+    var soh = row && isNum(row.soh_pct) ? Number(row.soh_pct) : mv(list, 'SOH', 'PERCENT');
+    var loss = mv(list, 'CAP LOSS', 'ENERGY');
+    var soc = row && isNum(row.soc) ? Number(row.soc) : mv(list, 'SOC', 'PERCENT');
+    var rated = row && isNum(row.rated_range_mi) ? Number(row.rated_range_mi) : mv(list, 'RANGE', 'RANGE');
+    var typical = row && isNum(row.ideal_range_mi) ? Number(row.ideal_range_mi) : mv(list, 'TYPICAL', 'RANGE');
+    var socF = (soc !== null && soc > 2) ? soc / 100 : null;
+    var fullRated = (rated !== null && socF) ? rated / socF : mv(list, 'FULL RATED', 'RANGE');
+    var fullTyp = (typical !== null && socF) ? typical / socF : mv(list, 'FULL TYP', 'RANGE');
+    var sohHex = soh === null ? COL.dim : (soh >= 90 ? COL.green : (soh >= 80 ? COL.amber : COL.red));
+    var sohCls = soh === null ? 'c-dim' : (soh >= 90 ? 'c-green' : (soh >= 80 ? 'c-amber' : 'c-red'));
+    var usableRem = mv(list, 'USABLE REM', 'ENERGY');
+    if (usableRem === null) usableRem = mv(list, 'NOM REM', 'ENERGY');
+    if (usableRem === null) usableRem = mv(list, 'REMAINING', 'ENERGY');
+    var buffer = mv(list, 'BUFFER', 'ENERGY');
+    var toFull = mv(list, 'TO FULL', 'ENERGY');
+    var capHi = Math.max(nom || 0, bol || 0, 1);
+    var h = screenHead('CAPACITY', 'Pack energy, state of health and range · live');
+    h += statRow([
+      hStat('Nominal full pack', fopt(nom, 1), 'kWh', 'c-cyan'),
+      hStat('Beginning of life', fopt(bol, 1), 'kWh', 'c-violet'),
+      hStat('State of health', fopt(soh, 1), '%', sohCls)
+    ]);
+    h += statRow([
+      hStat('Capacity loss', fopt(loss, 2), 'kWh', 'c-red'),
+      hStat('Usable remaining', fopt(usableRem, 1), 'kWh', 'c-green'),
+      hStat('Energy buffer', fopt(buffer, 1), 'kWh', 'c-amber')
+    ]);
+    h += sectionTitle('HEALTH', sohCls);
+    h += '<div class="tool-card">' +
+      tbar('STATE OF HEALTH', fracOf(soh, 0, 100), fopt(soh, 1, '%'), sohHex, false) +
+      tbar('NOMINAL FULL PACK', fracOf(nom, 0, capHi), fopt(nom, 1, 'kWh'), COL.cyan, false) +
+      tbar('BEGINNING OF LIFE', fracOf(bol, 0, capHi), fopt(bol, 1, 'kWh'), COL.violet, false) +
+      tbar('CHARGE TO FULL', fracOf(toFull, 0, capHi * 0.25), fopt(toFull, 1, 'kWh'), COL.amber, false) + '</div>';
+    h += '<div class="tool-note">SOH is an energy-based estimate: nominal full pack energy divided by beginning-of-life energy. It is capped at 100% to absorb BMS rounding.</div>';
+    h += sectionTitle('ENERGY BREAKDOWN', 'c-cyan');
+    h += statRow([
+      hStat('Usable remaining', fopt(usableRem, 2), 'kWh', 'c-green'),
+      hStat('Expected remaining', fopt(mv(list, 'EXPECTED', 'ENERGY'), 2), 'kWh', 'c-cyan'),
+      hStat('Ideal remaining', fopt(mv(list, 'IDEAL REM', 'ENERGY'), 2), 'kWh', 'c-cyan')
+    ]);
+    h += sectionTitle('RANGE', 'c-violet');
+    h += statRow([
+      hStat('Full rated range', fopt(fullRated, 0), 'mi', 'c-violet'),
+      hStat('Full typical range', fopt(fullTyp, 0), 'mi', 'c-violet'),
+      hStat('Rated now', fopt(rated, 0), 'mi', 'c-cyan')
+    ]);
+    h += sectionTitle('LIFETIME ENERGY', 'c-amber');
+    var odoKm = row && isNum(row.odometer_km) ? Number(row.odometer_km) : mv(list, 'ODO', 'RANGE');
+    h += statRow([
+      hStat('AC charged', fopt(mv(list, 'AC CHARGED', 'ENERGY'), 0), 'kWh', 'c-cyan'),
+      hStat('DC charged', fopt(mv(list, 'DC CHARGED', 'ENERGY'), 0), 'kWh', 'c-cyan'),
+      hStat('Regen total', fopt(mv(list, 'REGEN', 'ENERGY'), 0), 'kWh', 'c-green')
+    ]);
+    h += statRow([
+      hStat('Discharged total', fopt(mv(list, 'DRIVEN', 'ENERGY'), 0), 'kWh', 'c-amber'),
+      hStat('Odometer', fopt(odoKm, 0), 'km', 'c-violet'),
+      hStat('Isolation', fopt(mv(list, 'ISOLATION', 'RESISTANCE'), 0), 'kΩ', 'c-dim')
+    ]);
+    return h;
+  }
+
+  // ---------- signal chart overlay ----------
+  function fmtStatNum(v) {
+    if (v === null || v === undefined || !isNum(v)) return '--';
+    var d = Number(v);
+    return Math.abs(d) >= 100 ? d.toFixed(0) : d.toFixed(2);
+  }
+  function chartStat(label, valTxt, unit) {
+    return '<div class="chart-stat"><div class="chart-stat-label">' + esc(label) + '</div>' +
+      '<div class="chart-stat-val">' + esc(valTxt) + '</div><div class="chart-stat-unit">' + esc(unit || '') + '</div></div>';
+  }
+  function chartSvg(samples, colorHex) {
+    var w = 600, h = 170, padX = 8, padTop = 12, padBot = 12;
+    if (!samples || !samples.length) {
+      return '<div class="chart-empty">Waiting for samples — the chart fills as live snapshots arrive (one per refresh).</div>';
+    }
+    var n = samples.length, mn = samples[0], mx = samples[0];
+    for (var i = 1; i < n; i++) { if (samples[i] < mn) mn = samples[i]; if (samples[i] > mx) mx = samples[i]; }
+    var span = mx - mn;
+    if (span <= 1e-9) span = 1;
+    var pts = [];
+    for (var p = 0; p < n; p++) {
+      var x = n === 1 ? w / 2 : padX + (w - padX * 2) * p / (n - 1);
+      var y = h - padBot - ((samples[p] - mn) / span) * (h - padTop - padBot);
+      pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+    }
+    var out = '<line x1="0" y1="' + (h - padBot) + '" x2="' + w + '" y2="' + (h - padBot) + '" stroke="rgba(255,255,255,0.07)" stroke-width="1"></line>' +
+              '<line x1="0" y1="' + padTop + '" x2="' + w + '" y2="' + padTop + '" stroke="rgba(255,255,255,0.05)" stroke-width="1"></line>';
+    if (n > 1) out += '<polygon points="' + pts.join(' ') + ' ' + (w - padX) + ',' + (h - 2) + ' ' + padX + ',' + (h - 2) + '" fill="' + colorHex + '" fill-opacity="0.16"></polygon>';
+    out += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + colorHex + '" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></polyline>';
+    var lastX = n === 1 ? w / 2 : (w - padX);
+    var lastY = h - padBot - ((samples[n - 1] - mn) / span) * (h - padTop - padBot);
+    out += '<circle cx="' + lastX.toFixed(1) + '" cy="' + lastY.toFixed(1) + '" r="4.5" fill="' + colorHex + '"></circle>';
+    return '<svg class="chart-svg" viewBox="0 0 ' + w + ' ' + h + '" aria-hidden="true">' + out + '</svg>';
+  }
+  function openChart(key) {
+    var d = ensureDash();
+    d.chart = { key: String(key || '') };
+    renderChartOverlay();
+  }
+  function closeChart() {
+    var d = ensureDash();
+    d.chart = null;
+    renderChartOverlay();
+  }
+  function renderChartOverlay() {
+    var el = $('chart-overlay');
+    if (!el) return;
+    var d = ensureDash();
+    if (!d.chart) { el.className = 'chart-overlay hidden'; el.innerHTML = ''; return; }
+    var key = String(d.chart.key || '');
+    var up = key.toUpperCase();
+    var list = dataMetrics(state.live.row);
+    var m = null;
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].s || '').trim().toUpperCase() === up) { if (!m) m = list[i]; }
+    }
+    var tab = activeTab();
+    var samples = histFor(key);
+    var unit = (m && m.u !== undefined && m.u !== null) ? String(m.u) : '';
+    var styleNow = tabStyle(tab, key);
+    var lineHex = (styleNow === 'SPARK' || styleNow === 'BIG') ? COL.violet : COL.cyan;
+    var h = '<div class="chart-card">';
+    h += '<div class="chart-head"><div class="chart-title"><div class="chart-short">' + esc(m ? (m.s || key) : key.toUpperCase()) + '</div>' +
+         '<div class="chart-long">' + esc(m ? (m.l || '') : 'Not in the latest snapshot yet') + '</div></div>' +
+         '<div class="chart-now"><span class="chart-now-val">' + (m ? metricValueText(m) : '—') + '</span>' +
+         (unit ? '<span class="chart-now-unit">' + esc(unit) + '</span>' : '') + '</div></div>';
+    h += '<div class="chart-box">' + chartSvg(samples, lineHex) + '</div>';
+    var n = samples.length, mn = null, mx = null, sum = 0;
+    for (var s = 0; s < n; s++) {
+      if (mn === null || samples[s] < mn) mn = samples[s];
+      if (mx === null || samples[s] > mx) mx = samples[s];
+      sum += samples[s];
+    }
+    var avg = n ? sum / n : null;
+    var range = (n && mn !== null) ? (mx - mn) : null;
+    var last = n ? samples[n - 1] : null;
+    h += '<div class="chart-stats">' +
+      chartStat('MIN', fmtStatNum(mn), unit) + chartStat('AVG', fmtStatNum(avg), unit) +
+      chartStat('MAX', fmtStatNum(mx), unit) + chartStat('RANGE', fmtStatNum(range), unit) + '</div>';
+    var winSec = n > 1 ? Math.round((n - 1) * POLL_LIVE_MS / 1000) : 0;
+    h += '<div class="chart-meta">' + n + ' SAMPLE' + (n === 1 ? '' : 'S') + ' · LAST ' + (last !== null ? fmtStatNum(last) + ' ' + esc(unit) : '--') +
+         ' · ~' + winSec + ' s WINDOW AT ' + (POLL_LIVE_MS / 1000) + ' s REFRESH · UP TO ' + HIST_MAX + ' SAMPLES, KEPT IN THIS TAB ONLY</div>';
+    var autoAll = isAllName(tab) && !(tab.keys && tab.keys.length);
+    h += '<div class="chart-btns">';
+    if (tabShowsKey(tab, key) && m) {
+      h += '<button class="btn btn-sm btn-green" data-act="chart-style" data-key="' + esc(m.s || key) + '">TILE STYLE: ' + esc(styleNow) + ' ›</button>';
+    }
+    if (m && !autoAll && !isAllName(tab)) {
+      if (tabHasKey(tab, key)) {
+        h += '<button class="btn btn-sm" data-act="chart-up" data-key="' + esc(m.s || key) + '">▲ UP</button>' +
+             '<button class="btn btn-sm" data-act="chart-down" data-key="' + esc(m.s || key) + '">▼ DOWN</button>' +
+             '<button class="btn btn-sm btn-red" data-act="chart-remove" data-key="' + esc(m.s || key) + '">✕ REMOVE</button>';
+      } else {
+        h += '<button class="btn btn-sm btn-cyan" data-act="chart-add" data-key="' + esc(m.s || key) + '">＋ ADD TO ' + esc(String(tab.name).toUpperCase()) + '</button>';
+      }
+    }
+    h += '<button class="btn btn-sm" data-act="chart-close">CLOSE</button></div>';
+    h += '<div class="chart-note">' + (autoAll
+      ? 'The All dashboard lists every live signal automatically. Tap TILE STYLE to turn it into an editable list and change how this signal is drawn.'
+      : 'Editing dashboard <b>' + esc(tab.name) + '</b> (saved in this browser only). TILE STYLE cycles AUTO / ARC / BAR / CARD / SPARK / BIG.') + '</div>';
+    h += '</div>';
+    el.className = 'chart-overlay';
+    el.innerHTML = h;
+  }
+
+  // ---------- DASH tab chrome + body ----------
+  function dashEditHtml(tab) {
+    var d = ensureDash();
+    var autoAll = isAllName(tab) && !(tab.keys && tab.keys.length);
+    var h = '<div class="dash-edit">';
+    if (autoAll) {
+      h += '<div class="note" style="margin-top:0;">The <b>All</b> dashboard lists every live signal automatically. To reorder, restyle or remove signals, pick another dashboard or create a new one below. ' +
+           'Applying a tile style to All turns it into an editable list.</div>';
+    }
+    h += '<div class="dash-edit-btns">' +
+         '<div class="field" style="min-width:230px;flex:1 1 230px;"><label>DASHBOARD NAME</label><input id="dash-name" class="input" maxlength="24" autocomplete="off" spellcheck="false" value="' + esc(tab.name) + '"></div>' +
+         '<button class="btn btn-sm btn-amber" data-act="dash-rename">RENAME</button>' +
+         '<button class="btn btn-sm btn-green" data-act="dash-new">＋ NEW TAB</button>' +
+         '<button class="btn btn-sm" data-act="dash-dup">DUPLICATE</button>' +
+         '<button class="btn btn-sm btn-red" data-act="dash-del">DELETE TAB</button>' +
+         '<button class="btn btn-sm" data-act="dash-reset">RESET TAB</button>' +
+         '<button class="btn btn-sm btn-red" data-act="dash-resetall">RESET ALL</button></div>';
+    h += '<div class="note" style="margin:10px 0 0;">Tap a tile to open its signal chart. On each tile: <b>STYLE</b> cycles AUTO / ARC / BAR / CARD / SPARK / BIG, <b>▲ ▼</b> reorder, <b>✕</b> removes. ' +
+         'NEW TAB uses the name in the box above (or CUSTOM when it is empty).</div>';
+    if (!autoAll) {
+      h += '<div class="row wrap" style="margin-top:12px;"><button class="btn btn-sm ' + (d.addOpen ? 'btn-amber' : 'btn-cyan') + '" data-act="dash-add-toggle">' +
+           (d.addOpen ? 'CLOSE SIGNAL LIST' : '＋ ADD SIGNAL') + '</button></div>';
+      if (d.addOpen) {
+        h += '<div style="margin-top:10px;"><input id="dash-add-q" class="input" type="search" autocomplete="off" spellcheck="false" placeholder="Search signals to add — e.g. SOC, temp, RPM, DCDC" value="' + esc(d.addQ || '') + '"></div>' +
+             '<div id="dash-add-list" class="dash-add-list"></div>';
+      }
+    }
+    h += '</div>';
+    return h;
+  }
+  function renderDashChrome() {
+    var el = $('dash-chrome');
+    if (!el) return;
+    var d = ensureDash();
+    var tab = activeTab();
+    var h = '<div class="card dash-tools">';
+    h += '<div class="dash-row"><span class="dash-row-label">SCREENS</span>';
+    for (var s = 0; s < DASH_SCREENS.length; s++) {
+      var sc = DASH_SCREENS[s];
+      h += '<button class="dash-pill dp-screen' + (d.screen === sc.id ? ' active' : '') + '" data-act="dash-screen" data-screen="' + sc.id + '">' + esc(sc.label) + '</button>';
+    }
+    h += '<button class="dash-pill' + (!d.screen ? ' active' : '') + '" data-act="dash-screen" data-screen="">DASHBOARDS</button></div>';
+    h += '<div class="dash-row"><span class="dash-row-label">DASH</span>';
+    for (var i = 0; i < d.tabs.length; i++) {
+      h += '<button class="dash-pill' + (i === d.active && !d.screen ? ' active' : '') + '" data-act="dash-tab" data-idx="' + i + '">' +
+           esc(String(d.tabs[i].name).toUpperCase()) + '</button>';
+    }
+    h += '</div>';
+    h += '<div class="dash-row"><span class="dash-row-label">GAUGE</span>' +
+         '<button class="dash-pill" data-act="dash-gauge">AUTO = ' + esc(d.gauge) + ' ›</button>' +
+         '<button class="dash-pill dp-edit' + (d.edit ? ' active' : '') + '" data-act="dash-edit">EDIT: ' + (d.edit ? 'ON' : 'OFF') + '</button>' +
+         '<span class="dash-hint">' + (d.edit ? 'Tap a tile to open its signal chart.' : 'Tap any tile for its signal chart. Layouts are saved in this browser only.') + '</span></div>';
+    if (d.edit) h += dashEditHtml(tab);
+    h += '</div>';
+    el.innerHTML = h;
+    renderDashAddList();
+  }
+  function renderDashAddList() {
+    var box = $('dash-add-list');
+    if (!box) return;
+    var d = ensureDash();
+    var tab = activeTab();
+    var token = String(d.addQ || '').trim().toLowerCase();
+    var list = dataMetrics(state.live.row);
+    var seen = {}, html = '', count = 0, total = 0;
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      var key = String(m.s || '').trim();
+      if (!key) continue;
+      var up = key.toUpperCase();
+      if (seen[up]) continue;
+      seen[up] = true;
+      if (tabNeedsMaterialize(tab) || tabHasKey(tab, key)) continue;
+      var hay = (key + ' ' + String(m.l || '')).toLowerCase();
+      if (token && hay.indexOf(token) < 0) continue;
+      total++;
+      if (count >= 80) continue;
+      count++;
+      html += '<button class="dash-add-item" data-act="dash-add" data-key="' + esc(key) + '"><b>' + esc(key.toUpperCase()) + '</b><span>' + esc(m.l || '') + '</span></button>';
+    }
+    if (!html) {
+      box.innerHTML = '<div class="muted small" style="padding:6px 2px;">' + (token ? 'No signals match that search.' : 'Every relayed signal is already on this dashboard.') + '</div>';
+    } else {
+      box.innerHTML = html + (total > count ? '<div class="muted small" style="padding:6px 2px;">' + (total - count) + ' more — type to narrow the list.</div>' : '');
+    }
+  }
+  function updateDashView() {
+    var row = state.live.row;
+    var strip = $('dash-strip');
+    if (strip) {
+      var st = statusOf(row);
+      strip.className = 'live-strip ' + st.cls;
+      var txt = $('dash-status-text');
+      if (txt) txt.textContent = st.text;
+      var age = $('dash-status-age');
+      if (age) age.textContent = row ? ('updated ' + ago(row.updated_at)) : '';
+    }
+    var body = $('dash-body');
+    if (!body) return;
+    var d = ensureDash();
+    var list = dataMetrics(row);
+    var html;
+    if (d.screen === 'power') html = powerScreenHtml(list, row);
+    else if (d.screen === '12v') html = twelveScreenHtml(list, row);
+    else if (d.screen === 'cac') html = cacScreenHtml(list, row);
+    else if (d.screen === 'capacity') html = capacityScreenHtml(list, row);
+    else html = buildTabHtml(activeTab(), list, row);
+    if (html !== d._bodyHtml) { body.innerHTML = html; d._bodyHtml = html; }
+  }
+  function renderDash() {
+    var root = $('dash-root');
+    if (!root) return;
+    var d = ensureDash();
+    if (!signedIn()) {
+      d.built = false; d._bodyHtml = '';
+      root.innerHTML = '<div class="card"><h2>Dashboards · web 3.0 screens</h2><div class="note warn">Sign in on the <b>LIVE</b> tab first (same Sarge forum account as the phone app). ' +
+        'Editable dashboards, tile styles, the Power / 12V / CAC / Capacity screens and signal charts all read the live relay — read-only, nothing writes to the car.</div></div>';
+      return;
+    }
+    if (!d.built) {
+      root.innerHTML = '<div class="live-strip" id="dash-strip"><span class="dot"></span><span id="dash-status-text"></span><span class="age" id="dash-status-age"></span></div>' +
+        '<div id="dash-chrome"></div><div id="dash-body"></div>' +
+        '<div class="note">Web 3.0 screens mirror the phone app\'s dashboards and read-only analysis screens from the relayed snapshot. ' +
+        'Layouts and styles are remembered in this browser only; the 0-60 timer and trip log stay on the phone.</div>';
+      d.built = true;
+      d._bodyHtml = '';
+      renderDashChrome();
+    }
+    updateDashView();
+  }
+
+  // ---------- dashboard editing (same rules as the phone's dashboard manager) ----------
+  function liveMetricMap() { return metricMap(dataMetrics(state.live.row)); }
+  function refreshDash(structure) {
+    saveDashPrefs();
+    if (structure) renderDashChrome();
+    updateDashView();
+    renderChartOverlay();
+  }
+  function ensureMaterialized() {
+    var tab = activeTab();
+    if (tabNeedsMaterialize(tab)) {
+      if (!materializeTab(tab, liveMetricMap())) {
+        window.alert('No live signals yet — wait for the phone to share a snapshot.');
+        return false;
+      }
+    }
+    return true;
+  }
+  function cycleStyle(key) {
+    var tab = activeTab();
+    if (tabNeedsMaterialize(tab) && !materializeTab(tab, liveMetricMap())) {
+      window.alert('No live signals yet — wait for the phone to share a snapshot.');
+      return false;
+    }
+    var cur = tabStyle(tab, key);
+    var next = TILE_STYLES[(TILE_STYLES.indexOf(cur) + 1) % TILE_STYLES.length];
+    setTabStyle(tab, key, next);
+    saveDashPrefs();
+    return true;
+  }
+  function findKeyIndex(tab, key) {
+    var up = String(key).toUpperCase();
+    var keys = (tab && tab.keys) || [];
+    for (var i = 0; i < keys.length; i++) if (String(keys[i]).toUpperCase() === up) return i;
+    return -1;
+  }
+  function moveKey(key, delta) {
+    if (!ensureMaterialized()) return false;
+    var tab = activeTab();
+    var keys = tab.keys || [];
+    var from = findKeyIndex(tab, key);
+    var to = from + delta;
+    if (from < 0 || to < 0 || to >= keys.length) return false;
+    var item = keys.splice(from, 1)[0];
+    keys.splice(to, 0, item);
+    saveDashPrefs();
+    return true;
+  }
+  function removeKey(key) {
+    if (!ensureMaterialized()) return false;
+    var tab = activeTab();
+    var before = (tab.keys || []).length;
+    tab.keys = (tab.keys || []).filter(function (k) { return String(k).toUpperCase() !== String(key).toUpperCase(); });
+    setTabStyle(tab, key, 'AUTO');
+    saveDashPrefs();
+    return tab.keys.length !== before;
+  }
+  function addKey(key) {
+    var tab = activeTab();
+    if (!key) return false;
+    if (isAllName(tab) && tabNeedsMaterialize(tab)) return false;
+    if (!tab.keys) tab.keys = [];
+    if (tabHasKey(tab, key)) return false;
+    tab.keys.push(String(key));
+    saveDashPrefs();
+    return true;
+  }
+  function tabNameTaken(name) {
+    var d = ensureDash(), lo = String(name).toLowerCase();
+    for (var i = 0; i < d.tabs.length; i++) if (d.tabs[i].name.toLowerCase() === lo) return true;
+    return false;
+  }
+  function addTab(name) {
+    var d = ensureDash();
+    var base = cleanTabName(name) || 'CUSTOM';
+    var unique = base, n = 2;
+    while (tabNameTaken(unique)) { unique = cleanTabName(base + ' ' + n) || ('CUSTOM ' + n); n++; }
+    d.tabs.push({ name: unique, keys: [], styles: {} });
+    d.active = d.tabs.length - 1;
+    d.screen = ''; d.addOpen = false; d.addQ = '';
+  }
+  function renameTab(name) {
+    var tab = activeTab();
+    var clean = cleanTabName(name);
+    if (!clean) { window.alert('Enter a dashboard name first.'); return; }
+    if (clean.toLowerCase() === tab.name.toLowerCase()) return;
+    if (tabNeedsMaterialize(tab)) materializeTab(tab, liveMetricMap());
+    if (tabNameTaken(clean)) { window.alert('A dashboard named "' + clean + '" already exists.'); return; }
+    tab.name = clean;
+  }
+  function duplicateTab() {
+    var d = ensureDash();
+    var tab = activeTab();
+    var base = cleanTabName(tab.name + ' Copy') || 'COPY';
+    var unique = base, n = 2;
+    while (tabNameTaken(unique)) { unique = cleanTabName(tab.name + ' Copy ' + n); n++; }
+    var copy = { name: unique, keys: [], styles: {} };
+    var srcKeys = (tab.keys && tab.keys.length) ? tab.keys : (isAllName(tab) ? mapKeys(liveMetricMap()) : []);
+    copy.keys = srcKeys.slice();
+    var styles = tab.styles || {};
+    var names = Object.keys(styles);
+    for (var i = 0; i < names.length; i++) copy.styles[names[i]] = styles[names[i]];
+    d.tabs.push(copy);
+    d.active = d.tabs.length - 1;
+    d.screen = ''; d.addOpen = false; d.addQ = '';
+  }
+  function deleteTab() {
+    var d = ensureDash();
+    if (d.tabs.length <= 1) { window.alert('The last dashboard cannot be deleted.'); return; }
+    d.tabs.splice(d.active, 1);
+    if (d.active >= d.tabs.length) d.active = d.tabs.length - 1;
+    d.screen = ''; d.addOpen = false; d.addQ = '';
+  }
+  function resetTab() {
+    var d = ensureDash();
+    var tab = activeTab();
+    var tpl = templateFor(tab.name);
+    tab.keys = tpl ? tpl.keys.slice() : [];
+    tab.styles = {};
+    d.addOpen = false; d.addQ = '';
+  }
+  function resetAllTabs() {
+    var d = ensureDash();
+    d.tabs = freshDashTabs();
+    d.active = 0;
+    for (var i = 0; i < d.tabs.length; i++) if (d.tabs[i].name.toLowerCase() === 'dash') d.active = i;
+    d.screen = ''; d.addOpen = false; d.addQ = '';
+  }
+
   // ---------- actions ----------
   function handleAction(act, el) {
     if (act === 'signin') { doSignIn(); }
@@ -1141,6 +2230,103 @@
     else if (act === 'dcat') {
       state.data.cat = el.getAttribute('data-cat') || 'ALL';
       updateDataView(state.live.row);
+    }
+    else if (act === 'dash-tab') {
+      var dtab = ensureDash();
+      var ti = parseInt(el.getAttribute('data-idx'), 10);
+      if (ti >= 0 && ti < dtab.tabs.length) {
+        dtab.active = ti; dtab.screen = ''; dtab.addOpen = false; dtab.addQ = '';
+        saveDashPrefs(); renderDashChrome(); updateDashView();
+      }
+    }
+    else if (act === 'dash-screen') {
+      var dsc = ensureDash();
+      dsc.screen = el.getAttribute('data-screen') || '';
+      dsc.addOpen = false; dsc.addQ = '';
+      renderDashChrome(); updateDashView();
+    }
+    else if (act === 'dash-edit') {
+      var ded = ensureDash();
+      ded.edit = !ded.edit;
+      if (!ded.edit) { ded.addOpen = false; ded.addQ = ''; }
+      renderDashChrome(); updateDashView();
+    }
+    else if (act === 'dash-gauge') {
+      var dgg = ensureDash();
+      dgg.gauge = GAUGE_STYLES[(GAUGE_STYLES.indexOf(dgg.gauge) + 1) % GAUGE_STYLES.length];
+      saveDashPrefs(); renderDashChrome(); updateDashView();
+    }
+    else if (act === 'dash-add-toggle') {
+      var dat = ensureDash();
+      dat.addOpen = !dat.addOpen; dat.addQ = '';
+      renderDashChrome();
+    }
+    else if (act === 'dash-new') {
+      var inpNew = $('dash-name');
+      addTab(inpNew ? inpNew.value : '');
+      saveDashPrefs(); renderDashChrome(); updateDashView();
+    }
+    else if (act === 'dash-rename') {
+      var inpRen = $('dash-name');
+      renameTab(inpRen ? inpRen.value : '');
+      saveDashPrefs(); renderDashChrome(); updateDashView();
+    }
+    else if (act === 'dash-dup') {
+      duplicateTab(); saveDashPrefs(); renderDashChrome(); updateDashView();
+    }
+    else if (act === 'dash-del') {
+      var dbDel = ensureDash();
+      if (window.confirm('Delete dashboard "' + activeTab().name + '"? This cannot be undone (RESET ALL brings back the built-in ones).')) {
+        deleteTab(); saveDashPrefs(); renderDashChrome(); updateDashView();
+      }
+    }
+    else if (act === 'dash-reset') {
+      if (window.confirm('Reset dashboard "' + activeTab().name + '" to its built-in layout?')) {
+        resetTab(); saveDashPrefs(); renderDashChrome(); updateDashView();
+      }
+    }
+    else if (act === 'dash-resetall') {
+      if (window.confirm('Reset every dashboard to the built-in layouts? Custom dashboards and tile styles will be removed.')) {
+        resetAllTabs(); saveDashPrefs(); renderDashChrome(); updateDashView();
+      }
+    }
+    else if (act === 'dash-add') {
+      addKey(el.getAttribute('data-key') || '');
+      renderDashAddList(); updateDashView();
+    }
+    else if (act === 'chart') {
+      openChart(el.getAttribute('data-key') || '');
+    }
+    else if (act === 'chart-close') { closeChart(); }
+    else if (act === 'chart-style') {
+      if (cycleStyle(el.getAttribute('data-key') || '')) { renderDashChrome(); updateDashView(); renderChartOverlay(); }
+    }
+    else if (act === 'chart-up') {
+      if (moveKey(el.getAttribute('data-key') || '', -1)) { updateDashView(); renderChartOverlay(); }
+    }
+    else if (act === 'chart-down') {
+      if (moveKey(el.getAttribute('data-key') || '', 1)) { updateDashView(); renderChartOverlay(); }
+    }
+    else if (act === 'chart-remove') {
+      removeKey(el.getAttribute('data-key') || '');
+      renderDashAddList(); updateDashView(); renderChartOverlay();
+    }
+    else if (act === 'chart-add') {
+      addKey(el.getAttribute('data-key') || '');
+      renderDashAddList(); updateDashView(); renderChartOverlay();
+    }
+    else if (act === 'tstyle') {
+      if (cycleStyle(el.getAttribute('data-key') || '')) { updateDashView(); }
+    }
+    else if (act === 'tup') {
+      if (moveKey(el.getAttribute('data-key') || '', -1)) { updateDashView(); }
+    }
+    else if (act === 'tdown') {
+      if (moveKey(el.getAttribute('data-key') || '', 1)) { updateDashView(); }
+    }
+    else if (act === 'tremove') {
+      removeKey(el.getAttribute('data-key') || '');
+      renderDashAddList(); updateDashView();
     }
     else if (act === 'fcat') {
       state.forum.activeCat = el.getAttribute('data-cat') || 'all';
@@ -1155,6 +2341,7 @@
   }
 
   document.addEventListener('click', function (ev) {
+    if (ev.target && ev.target.id === 'chart-overlay') { closeChart(); return; }
     var node = ev.target;
     while (node && node !== document) {
       if (node.getAttribute) {
@@ -1172,6 +2359,9 @@
     if (ev.target && ev.target.id === 'data-q') {
       state.data.q = ev.target.value || '';
       updateDataMetrics();
+    } else if (ev.target && ev.target.id === 'dash-add-q') {
+      ensureDash().addQ = ev.target.value || '';
+      renderDashAddList();
     }
   });
 
@@ -1182,6 +2372,12 @@
       ev.preventDefault(); doSignIn();
     } else if (id === 'dtc-q') {
       ev.preventDefault();
+    } else if (id === 'dash-add-q') {
+      ev.preventDefault();
+    } else if (id === 'dash-name') {
+      ev.preventDefault();
+      var rn = document.querySelector('[data-act="dash-rename"]');
+      if (rn) rn.click();
     }
   });
 
