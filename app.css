@@ -456,3 +456,37 @@ textarea.input { min-height: 120px; resize: vertical; line-height: 1.45; }
 .chart-btns { display: flex; flex-wrap: wrap; align-items: center; margin: 14px -5px 0; }
 .chart-btns .btn { margin: 5px; }
 .chart-note { color: #7c8da3; font-size: 0.8rem; line-height: 1.45; margin-top: 8px; }
+
+
+/* CELLS tab - large horizontal per-brick voltage bars */
+.cells-card { padding-bottom: 14px; }
+.cells-legend { display: flex; flex-wrap: wrap; align-items: center; margin: 2px 0 10px; }
+.cells-legend .lg { display: flex; align-items: center; color: #8fa3ba; font-size: 0.78rem; letter-spacing: 1.2px; font-weight: 800; margin-right: 22px; }
+.cell-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 7px; }
+.dot-min { background: #fbbf24; }
+.dot-max { background: #34d399; }
+.dot-ok { background: #38bdf8; }
+.dot-none { background: #475569; }
+.cells-legend .cells-scale { margin-left: auto; color: #7c8da3; font-size: 0.78rem; letter-spacing: 0; font-weight: 500; }
+.cells-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 26px; }
+@media (max-width: 1450px) { .cells-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 1050px) { .cells-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 680px) { .cells-grid { grid-template-columns: 1fr; } }
+.cell-row { display: flex; align-items: center; min-height: 34px; padding: 2px 6px; border-radius: 8px; }
+.cell-row.cell-min { background: rgba(251, 191, 36, 0.07); }
+.cell-row.cell-max { background: rgba(52, 211, 153, 0.07); }
+.cell-idx { width: 46px; flex: 0 0 auto; color: #7c8da3; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.4px; }
+.cell-track { flex: 1 1 auto; height: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); overflow: hidden; margin-right: 10px; min-width: 60px; }
+.cell-fill { height: 12px; border-radius: 999px; }
+.cell-ok .cell-fill { background: #38bdf8; }
+.cell-min .cell-fill { background: #fbbf24; }
+.cell-max .cell-fill { background: #34d399; }
+.cell-none .cell-fill { background: transparent; }
+.cell-val { width: 78px; flex: 0 0 auto; text-align: right; font-size: 0.98rem; font-weight: 800; color: #e5edf5; white-space: nowrap; }
+.cell-val .u { font-size: 0.74rem; color: #fbbf24; font-weight: 700; margin-left: 2px; }
+.cell-min .cell-val { color: #fbbf24; }
+.cell-max .cell-val { color: #34d399; }
+.cell-none .cell-val { color: #64748b; }
+.cell-delta { width: 62px; flex: 0 0 auto; text-align: right; font-size: 0.76rem; font-weight: 700; color: #8b98a9; white-space: nowrap; }
+.cell-min .cell-delta { color: #fbbf24; }
+.cell-max .cell-delta { color: #34d399; }

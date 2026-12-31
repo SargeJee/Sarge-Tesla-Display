@@ -269,6 +269,7 @@
     if (state.tab === 'forum') renderForum();
     if (state.tab === 'live') renderLive();
     if (state.tab === 'data') renderData();
+    if (state.tab === 'cells') renderCells();
     if (state.tab === 'dash') renderDash();
     renderChartOverlay();
   }
@@ -311,6 +312,9 @@
     } else if (name === 'dash') {
       if (signedIn()) startLivePolling();
       renderDash();
+    } else if (name === 'cells') {
+      if (signedIn()) startLivePolling();
+      renderCells();
     } else if (name === 'dtc') {
       ensureDtc();
     } else if (name === 'forum') {
@@ -386,6 +390,7 @@
     // Keep polling on every tab so the DATA/DASH tabs and the header pill stay live.
     if (state.tab === 'live') renderLive();
     else if (state.tab === 'data') renderData();
+    else if (state.tab === 'cells') renderCells();
     else if (state.tab === 'dash') { renderDash(); renderChartOverlay(); }
     if (state.dash && state.dash.chart && state.tab !== 'dash') renderChartOverlay();
     if (state.live.polling) {
@@ -475,9 +480,10 @@
     }
     html += '</div>';
     if (row) {
-      html += '<div class="row wrap" style="margin-top:14px;"><button class="btn btn-cyan" data-act="gotab" data-tab="data">' +
+      html += '<div class="row wrap" style="margin-top:14px;"><button class="btn btn-cyan" data-act="gotab" data-tab="cells">CELL GROUPS →</button>' +
+              '<button class="btn btn-cyan" data-act="gotab" data-tab="data" style="margin-left:10px;">' +
               (mCount ? 'ALL ' + mCount + ' PARAMS →' : 'OPEN DATA TAB →') + '</button>' +
-              '<span class="muted small" style="margin-left:12px;">full list, cell-group voltages and search</span></div>';
+              '<span class="muted small" style="margin-left:12px;">horizontal brick bars and full parameter list</span></div>';
     }
     html += '</div></div>';
 
@@ -2219,6 +2225,178 @@
     d.active = 0;
     for (var i = 0; i < d.tabs.length; i++) if (d.tabs[i].name.toLowerCase() === 'dash') d.active = i;
     d.screen = ''; d.addOpen = false; d.addQ = '';
+  }
+
+  // ---------- CELLS tab: horizontal per-brick (cell-group) voltages ----------
+  function cellPad3(n) {
+    var s = String(n);
+    while (s.length < 3) s = '0' + s;
+    return s;
+  }
+  function cellGroupData(row, list) {
+    var ex = row ? dataExtras(row) : null;
+    var arr = ex && Array.isArray(ex.bricks) ? ex.bricks : null;
+    var valid = [];
+    if (arr) {
+      for (var i = 0; i < arr.length; i++) {
+        if (isNum(arr[i]) && Number(arr[i]) >= 2.0 && Number(arr[i]) <= 4.6) valid.push({ i: i, v: Number(arr[i]) });
+      }
+    }
+    var topMin = (row && isNum(row.brick_min_v) && row.brick_min_v >= 2.0 && row.brick_min_v <= 4.6) ? Number(row.brick_min_v) : mv(list, 'BRICK V MIN', 'VOLTAGE');
+    var topMax = (row && isNum(row.brick_max_v) && row.brick_max_v >= 2.0 && row.brick_max_v <= 4.6) ? Number(row.brick_max_v) : mv(list, 'BRICK V MAX', 'VOLTAGE');
+    var minV = null, maxV = null, minI = -1, maxI = -1, avgV = null, sum = 0;
+    if (valid.length) {
+      minV = valid[0].v; maxV = valid[0].v;
+      for (var j = 0; j < valid.length; j++) {
+        sum += valid[j].v;
+        if (valid[j].v < minV) minV = valid[j].v;
+        if (valid[j].v > maxV) maxV = valid[j].v;
+      }
+      avgV = sum / valid.length;
+      for (var k = 0; k < valid.length; k++) {
+        if (minI < 0 && valid[k].v === minV) minI = valid[k].i;
+        if (valid[k].v === maxV) maxI = valid[k].i;
+      }
+    } else {
+      minV = topMin; maxV = topMax;
+    }
+    var lo = null, hi = null;
+    if (minV !== null && maxV !== null) {
+      lo = minV - 0.03; hi = maxV + 0.03;
+      if (hi - lo < 0.12) { var mid = (lo + hi) / 2; lo = mid - 0.06; hi = mid + 0.06; }
+    }
+    return {
+      arr: arr || [], total: arr ? arr.length : 0, validCount: valid.length,
+      minV: minV, maxV: maxV, minI: minI, maxI: maxI, avgV: avgV, lo: lo, hi: hi,
+      spreadMv: (minV !== null && maxV !== null) ? (maxV - minV) * 1000 : null
+    };
+  }
+  function cellsLegendHtml(d) {
+    var scaleTxt = (d.spreadMv !== null)
+      ? 'Bars scaled to ' + fmt(d.lo, 3) + ' – ' + fmt(d.hi, 3) + ' V (zoomed so small differences show)'
+      : 'Waiting for brick voltage frames';
+    return '<div class="cells-legend">' +
+      '<span class="lg"><i class="cell-dot dot-min"></i>LOWEST</span>' +
+      '<span class="lg"><i class="cell-dot dot-max"></i>HIGHEST</span>' +
+      '<span class="lg"><i class="cell-dot dot-ok"></i>NORMAL</span>' +
+      '<span class="lg"><i class="cell-dot dot-none"></i>NOT REPORTED</span>' +
+      '<span class="cells-scale">' + esc(scaleTxt) + '</span></div>';
+  }
+  function cellsGridHtml(d) {
+    if (!d || !d.total) return '';
+    var h = '<div class="cells-grid">';
+    for (var b = 0; b < d.total; b++) {
+      var raw = d.arr[b];
+      var ok = isNum(raw) && Number(raw) >= 2.0 && Number(raw) <= 4.6;
+      var cls = 'cell-row ';
+      var w = 0, deltaTxt = '', valTxt = '—', unitTxt = '';
+      if (ok) {
+        var v = Number(raw);
+        cls += (b === d.minI ? 'cell-min' : (b === d.maxI ? 'cell-max' : 'cell-ok'));
+        var frac = (d.hi > d.lo) ? (v - d.lo) / (d.hi - d.lo) : 0.5;
+        w = Math.max(3, Math.min(100, frac * 100));
+        valTxt = fmt(v, 3);
+        unitTxt = 'V';
+        if (d.avgV !== null) {
+          var dv = (v - d.avgV) * 1000;
+          var dvR = Math.round(dv * 10) / 10;
+          deltaTxt = (dvR > 0 ? '+' : '') + (Math.abs(dvR) < 0.05 ? '0' : fmt(dvR, Math.abs(dvR) < 10 ? 1 : 0)) + ' mV';
+        }
+      } else {
+        cls += 'cell-none';
+      }
+      h += '<div class="' + cls + '">' +
+           '<span class="cell-idx">#' + cellPad3(b + 1) + '</span>' +
+           '<div class="cell-track"><div class="cell-fill" style="width:' + w.toFixed(1) + '%;"></div></div>' +
+           '<span class="cell-val">' + valTxt + (unitTxt ? '<span class="u">' + unitTxt + '</span>' : '') + '</span>' +
+           '<span class="cell-delta">' + deltaTxt + '</span></div>';
+    }
+    h += '</div>';
+    return h;
+  }
+  function cellsScreenHtml(row, list) {
+    var st = statusOf(row);
+    var h = '<div class="live-strip ' + st.cls + '"><span class="dot"></span><span>' + esc(st.text) + '</span>';
+    if (row) h += '<span class="age">updated ' + esc(ago(row.updated_at)) + '</span>';
+    h += '</div>';
+    if (st.sub) h += '<div class="note">' + esc(st.sub) + '</div>';
+    h += '<div class="card"><div class="screen-head"><h2>CELL GROUPS <span class="sub">per-brick voltages · horizontal bars · live</span></h2></div>' +
+         '<div class="muted small">Read-only live view built from the phone relay · refreshes every ' + (POLL_LIVE_MS / 1000) + ' s · nothing here writes to the car.</div></div>';
+    if (!row) {
+      return h + '<div class="card"><div class="muted">No snapshot from the phone yet. The cell bars fill in as soon as the phone shares live data. ' +
+        'Open Sarge Tesla Pro on the phone, sign in to the Forum, then Options → CAR SCREEN (WEB) → Share live to web.</div></div>';
+    }
+    var d = cellGroupData(row, list);
+    var packV = isNum(row.pack_voltage_v) ? Number(row.pack_voltage_v) : mv(list, 'BATT V', 'VOLTAGE');
+    var soc = isNum(row.soc) ? Number(row.soc) : mv(list, 'SOC', 'PERCENT');
+    var tMin = isNum(row.cell_temp_min_c) ? Number(row.cell_temp_min_c) : mv(list, 'TEMP MIN', 'TEMP');
+    var tMax = isNum(row.cell_temp_max_c) ? Number(row.cell_temp_max_c) : mv(list, 'TEMP MAX', 'TEMP');
+    var lowLabel = d.minI >= 0 ? 'Lowest brick #' + cellPad3(d.minI + 1) : 'Lowest brick';
+    var highLabel = d.maxI >= 0 ? 'Highest brick #' + cellPad3(d.maxI + 1) : 'Highest brick';
+    h += statRow([
+      hStat('Pack voltage', fopt(packV, 1), 'V', 'c-cyan'),
+      hStat('Average brick', fopt(d.avgV, 3), 'V', 'c-cyan'),
+      hStat('Brick spread', fopt(d.spreadMv, 0), 'mV', 'c-amber')
+    ]);
+    h += statRow([
+      hStat(lowLabel, fopt(d.minV, 3), 'V', 'c-amber'),
+      hStat(highLabel, fopt(d.maxV, 3), 'V', 'c-green'),
+      hStat('Bricks reported', d.total ? (d.validCount + ' / ' + d.total) : '--', '', 'c-violet')
+    ]);
+    h += statRow([
+      hStat('State of charge', fopt(soc, 1), '%', 'c-amber'),
+      hStat('Cell temp min', fopt(tMin, 1), '°C', 'c-cyan'),
+      hStat('Cell temp max', fopt(tMax, 1), '°C', 'c-amber')
+    ]);
+    h += '<div class="card cells-card">' +
+         '<div class="tool-section c-cyan" style="margin-top:2px;">PER-BRICK VOLTAGE  //  ' +
+         (d.total ? (d.validCount + ' OF ' + d.total + ' BRICKS') : 'NO BRICK FRAMES YET') + '</div>';
+    if (d.validCount) {
+      h += cellsLegendHtml(d) + cellsGridHtml(d);
+      h += '<div class="tool-note">Each bar is one cell group (brick). Amber = lowest brick, green = highest brick, cyan = normal. The right-hand number is the offset from the average brick in millivolts (mV).</div>';
+    } else if (d.minV !== null || d.maxV !== null) {
+      h += '<div class="tool-note">Only the pack-level brick minimum / maximum is in this snapshot (' +
+           fopt(d.minV, 3, 'V') + ' – ' + fopt(d.maxV, 3, 'V') + '). Per-brick bars appear when the phone reports the brick voltage frames.</div>';
+    } else {
+      h += '<div class="tool-note">No usable cell-group voltages in the last snapshot yet. Connect OBD and wait for the brick voltage frames.</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+  function renderCells() {
+    var root = $('cells-root');
+    if (!root) return;
+    if (!signedIn()) {
+      root.innerHTML = '<div class="card"><h2>Cell groups <span class="sub">per-brick voltages</span></h2>' +
+        '<div class="note warn">Sign in on the <b>LIVE</b> tab first (same Sarge forum account as the phone app). ' +
+        'This tab then shows every brick voltage as a large horizontal bar.</div></div>';
+      return;
+    }
+    root.innerHTML = cellsScreenHtml(state.live.row, dataMetrics(state.live.row));
+  }
+  // Horizontal replacement for the old vertical DATA-tab brick chart.
+  function bricksHtml(row) {
+    var list = row ? dataMetrics(row) : [];
+    var d = cellGroupData(row, list);
+    var sub = d.total ? (d.validCount + ' of ' + d.total + ' groups reported') : 'min / max only';
+    var h = '<div class="card cells-card"><div class="row spread wrap">' +
+      '<h2 style="margin:0 0 4px;">Cell groups <span class="sub">' + esc(sub) + '</span></h2>' +
+      '<button class="btn btn-sm btn-cyan" data-act="gotab" data-tab="cells">OPEN CELLS TAB →</button></div>';
+    if (!d.total && d.minV === null && d.maxV === null) {
+      return h + '<div class="muted">No usable cell-group voltages in the last snapshot yet.</div></div>';
+    }
+    if (d.validCount) {
+      h += cellsLegendHtml(d) + cellsGridHtml(d);
+    } else {
+      h += '<div class="muted">' + esc(fopt(d.minV, 3, 'V') + ' – ' + fopt(d.maxV, 3, 'V') + ' · show the CELLS tab for the dedicated large view.') + '</div>';
+    }
+    h += '<div class="brick-legend" style="margin-top:6px;"><span>min <b>' + fmt(d.minV, 3) + ' V</b>' +
+         (d.minI >= 0 ? ' · brick ' + cellPad3(d.minI + 1) : '') + '</span>' +
+         '<span>max <b>' + fmt(d.maxV, 3) + ' V</b>' +
+         (d.maxI >= 0 ? ' · brick ' + cellPad3(d.maxI + 1) : '') + '</span>' +
+         '<span>spread <b>' + fmt(d.spreadMv, 0) + ' mV</b></span></div>';
+    h += '</div>';
+    return h;
   }
 
   // ---------- actions ----------

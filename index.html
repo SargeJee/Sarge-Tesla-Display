@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="theme-color" content="#0b0e13">
 <title>Sarge Tesla Pro — Web Edition</title>
-<link rel="stylesheet" href="app.css?v=300">
+<link rel="stylesheet" href="app.css?v=301">
 </head>
 <body>
 <header class="topbar">
@@ -22,6 +22,7 @@
 <nav class="tabs" id="tabs">
   <button class="tab-btn active" data-tab="live">LIVE</button>
   <button class="tab-btn" data-tab="dash">DASH</button>
+  <button class="tab-btn" data-tab="cells">CELLS</button>
   <button class="tab-btn" data-tab="data">DATA</button>
   <button class="tab-btn" data-tab="dtc">DTC LOOKUP</button>
   <button class="tab-btn" data-tab="forum">FORUM</button>
@@ -36,6 +37,10 @@
 
   <section id="tab-dash" class="tab">
     <div id="dash-root"></div>
+  </section>
+
+  <section id="tab-cells" class="tab">
+    <div id="cells-root"></div>
   </section>
 
   <section id="tab-data" class="tab">
@@ -70,6 +75,6 @@
   <span>Not affiliated with Tesla, Inc. · informational only — never use while driving</span>
 </footer>
 
-<script src="app.js?v=300"></script>
+<script src="app.js?v=301"></script>
 </body>
 </html>

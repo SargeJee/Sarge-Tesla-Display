@@ -21,6 +21,7 @@ a **two-way relay** through your own Supabase project:
 | **DATA tab** — every parameter the phone app has decoded, grouped like the phone's tabs (All / Eff / Temps / BMS / Diag / Perf / HVAC / Battery / Charging / Trip), with search and per-cell-group voltage bars | ✔ | Needs phone app **3.0.0+** and the `extra jsonb` column (re-run `sql/telemetry_relay.sql`, it only adds the column if missing) |
 | **DASH tab (web 3.0)** — editable dashboards with the phone's 15 built-in templates (All / Dash / Power / 12V / CAC / Capacity / Eff / Temps / BMS / Diag / Perf / HVAC / Battery / Charging / Trip), tile styles AUTO / ARC / BAR / CARD / SPARK / BIG, rename / new / duplicate / delete / reset, add-signal picker | ✔ | Read-only from the same relay; layouts + tile styles are saved in this browser only (`localStorage`) |
 | **Signal chart overlay (web 3.0)** — tap any DASH or DATA tile for a live chart, MIN / AVG / MAX / RANGE stats and tile-style / add / remove / reorder controls | ✔ | In-memory history, up to 90 samples (one per 3 s refresh ≈ 4.5 min); resets on reload |
+| **CELLS tab (web 3.0)** — dedicated large-screen cell-group screen: pack voltage, average brick, brick spread, lowest / highest brick, state of charge, cell temperature and 96 **horizontal** per-brick voltage bars (4 columns on wide screens) with each brick's mV offset from the average | ✔ | Read-only from the relayed `extra.bricks`; the DATA tab's cell-group card uses the same horizontal bars |
 | **Dedicated Power / 12V / CAC / Capacity screens (web 3.0)** — same read-only analysis views as the phone's 3.0 screens, rebuilt from the relayed snapshot | ✔ | Power flow + drive units, 12V rail + DC-DC, per-brick CAC bars, pack capacity / SOH / range / lifetime energy |
 | Phone controls: CSV / raw log / CAN dump start-stop, new/reset trip, OBD link start-stop, app status, ping | ✔ | Safe in-app actions only; nothing is ever written to the car |
 | DTC lookup | ✔ | Offline search of the bundled 8,265-alert Tesla dataset (`data/tesla_dtc_alerts.json`) |
@@ -67,7 +68,7 @@ open. GitHub Pages is HTTPS, which the Tesla browser requires.
 
 ## 2. Set up Supabase (free tier is enough)
 
-Only needed for LIVE, DASH, phone controls and FORUM (DTC lookup / MORE work without it).
+Only needed for LIVE, DASH, CELLS, phone controls and FORUM (DTC lookup / MORE work without it).
 
 1. Create a free project at supabase.com (or reuse an existing one).
 2. **SQL Editor** → run `forum_schema.sql` (from the app source folder) once —
